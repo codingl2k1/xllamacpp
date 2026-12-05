@@ -1,7 +1,7 @@
 [project]
 name = "xllamacpp"
 dynamic = ["version", "license"]
-description = "Python bindings for llama.cpp with native server APIs and prebuilt CPU and GPU wheels"
+description = "Python bindings for llama.cpp with an embedded OpenAI-compatible server, continuous batching, and prebuilt CPU and GPU wheels for local GGUF inference."
 readme = "README.md"
 authors = [
     { name = "codingl2k1", email = "codingl2k1@outlook.com" }
@@ -12,12 +12,14 @@ keywords = [
     "llama.cpp",
     "llama-cpp",
     "llama.cpp-python",
+    "llama-server",
     "python",
     "python-bindings",
     "llm",
     "gguf",
     "local-llm",
     "llm-inference",
+    "continuous-batching",
     "generative-ai",
     "inference",
     "cython",
@@ -26,6 +28,7 @@ keywords = [
     "cuda",
     "rocm",
     "vulkan",
+    "metal",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",

@@ -14,15 +14,16 @@
 </div>
 <br />
 
-**xllamacpp** is a fast, Cython-based Python binding for
-[llama.cpp](https://github.com/ggml-org/llama.cpp). It runs GGUF large language
-models locally and exposes llama.cpp's native server and parameter APIs directly
-to Python, including OpenAI-compatible chat completions, continuous batching,
-embeddings, reranking, multimodal input, and structured output.
+**xllamacpp** provides Python bindings for
+[llama.cpp](https://github.com/ggml-org/llama.cpp) to run GGUF models locally.
+Its embedded C++ server supports continuous batching and OpenAI-compatible
+chat completions, embeddings, and the Responses API. Call it directly from
+Python or serve requests over HTTP.
 
-Prebuilt Python wheels are available for CPU, Metal, CUDA, ROCm, and Vulkan, so
-you can run local LLM inference on Linux, macOS, or Windows without compiling
-llama.cpp yourself.
+Prebuilt Python wheels cover CPU, Apple Metal, NVIDIA CUDA, AMD ROCm, and Vulkan
+on Linux, macOS, and Windows. See the [installation guide](#installation) for
+supported platform and backend combinations. xllamacpp powers
+[Xinference's llama.cpp backend](https://inference.readthedocs.io/en/latest/getting_started/installation.html#llama-cpp-backend).
 
 ## Why xllamacpp?
 
@@ -62,25 +63,19 @@ Need a model? Download a [GGUF model from Hugging Face](#download-models).
 For GPU-specific wheels, see [Installation](#installation). For the complete
 Python API, continue to [Usage](#usage).
 
-This project was originally forked from
-[cyllama](https://github.com/shakfu/cyllama) and has since evolved into the
-llama.cpp backend used by [Xinference](https://github.com/xorbitsai/inference).
-
 ## xllamacpp vs. llama-cpp-python
 
-The following table provides an overview of the two Python bindings:
+| Feature | xllamacpp | llama-cpp-python |
+| --- | --- | --- |
+| Bindings | Cython | `ctypes` |
+| Python API | `Server` and `CommonParams` | `Llama` |
+| Serving | Embedded llama.cpp C++ server with continuous batching | Python server built on the `Llama` API |
+| Installation | CPU and macOS wheels on PyPI, CUDA, ROCm, and Vulkan wheels on project indexes | Source build by default, prebuilt wheels on project indexes |
+| Structured output | llama.cpp and [LLGuidance](https://github.com/guidance-ai/llguidance) | `LlamaGrammar` and JSON Schema via `response_format` |
 
-| implementations / features |      xllamacpp      |         llama-cpp-python         |
-|:---------------------------|:-------------------:|:--------------------------------:|
-| Wrapper type               |       Cython        |              ctypes              |
-| API                        | Server & Params API |            Llama API             |
-| Server implementation      |         C++         | Python through wrapped Llama API |
-| Continuous batching        |         Yes         |                No                |
-| Thread safe                |         Yes         |                No                |
-| Release package            |    Prebuilt wheels  |    Build during installation     |
-| Structured outputs         | C++ / [LLGuidance](https://github.com/guidance-ai/llguidance) (Rust) |  Python (`SchemaConverter`)    |
-
-It goes without saying that any help / collaboration / contributions to accelerate the above would be welcome!
+See the [xllamacpp installation guide](#installation) and
+[llama-cpp-python installation guide](https://github.com/abetlen/llama-cpp-python#installation)
+for supported wheel configurations.
 
 ## llama.cpp Python FAQ
 
@@ -104,6 +99,8 @@ call it directly from Python or use its local HTTP endpoints with the OpenAI
 Python client.
 
 ## Wrapping Guidelines
+
+The project began as a fork of [cyllama](https://github.com/shakfu/cyllama).
 
 As the intent is to provide a very thin wrapping layer and play to the strengths of the original c++ library as well as python, the approach to wrapping intentionally adopts the following guidelines:
 
