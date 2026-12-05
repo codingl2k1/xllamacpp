@@ -1,10 +1,10 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index e20a4e8..aafa3dd 100644
+index 3db087e..3034bed 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -27,7 +27,8 @@
- static const NSInteger MTLGPUFamilyMetal3_GGML = 5001;
- static const NSInteger MTLGPUFamilyMetal4_GGML = 5002;
+@@ -31,7 +31,8 @@
+ // overload of MTLGPUFamilyAppleX (not available in some environments)
+ static const NSInteger MTLGPUFamilyApple10_GGML = 1010;
  
 -// MTLLanguageVersion4_0 is not present in older SDKs
 +// MTLLanguageVersion3_1 and MTLLanguageVersion4_0 are not present in older SDKs
@@ -12,7 +12,7 @@ index e20a4e8..aafa3dd 100644
  static const NSUInteger MTLLanguageVersion4_0_GGML = 4 << 16;
  
  #if !GGML_METAL_EMBED_LIBRARY
-@@ -183,13 +184,28 @@ static void ggml_metal_library_build_index(ggml_metal_library_t lib) {
+@@ -204,13 +205,28 @@ static void ggml_metal_library_build_index(ggml_metal_library_t lib) {
  // note: defined below, after struct ggml_metal_device
  static void ggml_metal_device_disable_tensor(ggml_metal_device_t dev);
  
@@ -47,7 +47,7 @@ index e20a4e8..aafa3dd 100644
  }
  
  // Parse a `#include "name"` line. Returns the quoted name in *include_name on
-@@ -331,9 +347,10 @@ static bool ggml_metal_library_compile_all(
+@@ -352,9 +368,10 @@ static bool ggml_metal_library_compile_all(
              @autoreleasepool {
                  MTLCompileOptions * options = [MTLCompileOptions new];
                  options.preprocessorMacros = prep;
@@ -60,7 +60,7 @@ index e20a4e8..aafa3dd 100644
  
                  [options release];
  
-@@ -609,9 +626,10 @@ ggml_metal_library_t ggml_metal_library_init_from_source(ggml_metal_device_t dev
+@@ -630,9 +647,10 @@ ggml_metal_library_t ggml_metal_library_init_from_source(ggml_metal_device_t dev
  
          MTLCompileOptions * options = [MTLCompileOptions new];
          options.preprocessorMacros = prep;
@@ -73,9 +73,8 @@ index e20a4e8..aafa3dd 100644
          if (error) {
              if (verbose) {
                  GGML_LOG_ERROR("%s: error compiling source: %s\n", __func__, [[error description] UTF8String]);
-@@ -1143,6 +1161,30 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
-                     dev->props.has_tensor = false;
-                 }
+@@ -1178,5 +1196,29 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+                 dev->props.has_tensor = ggml_metal_has_tensor(dev->mtl_device);
  
 +                // Double-check that bfloat compiles. The kernels require MSL
 +                // 3.1+, which is selected by ggml_metal_compile_options_set_lang.

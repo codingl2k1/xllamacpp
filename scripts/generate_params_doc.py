@@ -764,8 +764,11 @@ def _write_prop_row(
 
     if cpp:
         default = _clean_default(cpp.default)
-        if not default and ptype.startswith("list") and cpp.cpp_type.startswith("std::vector<"):
-            default = "[]"
+        if not default:
+            if ptype == "str" and cpp.cpp_type == "std::string":
+                default = '\"\"'
+            elif ptype.startswith("list") and cpp.cpp_type.startswith("std::vector<"):
+                default = "[]"
         # If the .pyx docstring is empty or shorter, prefer the C++ comment
         if cpp.comment and (not desc or len(desc) < len(cpp.comment)):
             desc = cpp.comment

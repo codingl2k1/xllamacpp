@@ -46,6 +46,11 @@ def test_common_params_sampling():
     params.sampling.generation_prompt = "<think>"
     assert params.sampling.generation_prompt == "<think>"
 
+    assert params.sampling.json_schema == ""
+    schema = '{"type": "string", "const": "café"}'
+    params.sampling.json_schema = schema
+    assert params.sampling.json_schema == schema
+
     # assert params.seed == xlc.LLAMA_DEFAULT_SEED
     # assert params.n_prev == 64
     # assert params.n_probs == 0

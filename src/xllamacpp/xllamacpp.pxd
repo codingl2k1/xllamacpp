@@ -393,6 +393,7 @@ cdef extern from "common.h":
         common_grammar                      grammar           # optional grammar constraint (user / output-format / tool-calls)
         bint                                grammar_lazy
         std_vector[common_grammar_trigger]  grammar_triggers  # optional triggers (for lazy grammars)
+        std_string                          json_schema
         std_set[llama_token]                preserved_tokens
 
         std_vector[llama_logit_bias] logit_bias      # logit biases to apply

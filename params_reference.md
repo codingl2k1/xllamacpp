@@ -27,7 +27,7 @@ LoRA adapter info. Create via `xlc.CommonAdapterLoraInfo(path, scale)`.
 
 | Property | Type | Default | R/W | Description |
 |:---------|:-----|:--------|:---:|:------------|
-| `path` | str | `` | R/W | LoRA adapter file path. |
+| `path` | str | `""` | R/W | LoRA adapter file path. |
 | `scale` | float | `` | R/W | LoRA adapter scale factor. |
 
 ---
@@ -208,7 +208,7 @@ The central configuration object. Controls model loading, inference, sampling, s
 | `is_gen_docs` | bool | `false` | R/W | whether we are running inside llama-gen-docs |
 | `logits_file` | str | `""` | R/W | file for saving *all* logits |
 | `logits_output_dir` | str | `"data"` | R/W | directory for saving logits output files |
-| `out_file` | str | `` | R/W | output filename for all example programs |
+| `out_file` | str | `""` | R/W | output filename for all example programs |
 | `path_prompts_log_dir` | str | `""` | R/W | directory with logged prompts |
 | `save_logits` | bool | `false` | R/W | whether to save logits to files |
 | `tensor_filter` | list[str] | `[]` | R/W | filter tensor names for debug output (regex) |
@@ -293,10 +293,10 @@ The central configuration object. Controls model loading, inference, sampling, s
 | `hostnames` | list[str] | `{"127.0.0.1"}` | R/W | server listening hostnames. |
 | `kv_unified_per_slot` | int | `0` | R/W | maximum context per parallel slot; 0 leaves it unset. |
 | `log_json` | bool | `false` | R/W | log json |
-| `mcp_servers_config` | str | `` | R/W | path to JSON file with MCP server definitions |
-| `mcp_servers_json` | str | `` | R/W | inline JSON with MCP server definitions |
+| `mcp_servers_config` | str | `""` | R/W | path to JSON file with MCP server definitions |
+| `mcp_servers_json` | str | `""` | R/W | inline JSON with MCP server definitions |
 | `media_allow_private_urls` | bool | `false` | R/W | Allow HTTP(S) media URLs on local or private addresses. |
-| `media_path` | str | `` | R/W | path to directory for loading media files |
+| `media_path` | str | `""` | R/W | path to directory for loading media files |
 | `models_autoload` | bool | `true` | R/W | automatically load models when requested via the router server |
 | `models_dir` | str | `""` | R/W | directory containing models for the router server |
 | `models_max` | int | `4` | R/W | maximum number of models to load simultaneously |
@@ -312,15 +312,15 @@ The central configuration object. Controls model loading, inference, sampling, s
 | `public_path` | str | `""` | R/W | server public_path |
 | `reasoning_format` | common_reasoning_format | `COMMON_REASONING_FORMAT_DEEPSEEK` | R/W |  |
 | `reuse_port` | bool | `false` | R/W | allow multiple sockets to bind to the same port |
-| `server_base` | str | `` | R/W | if set, connect to this server instead of starting a new one |
+| `server_base` | str | `""` | R/W | if set, connect to this server instead of starting a new one |
 | `server_connect` | bool | `false` | R/W | enable the optional llama-connect tunnel. |
 | `server_connect_code` | str | `""` | R/W | share code for llama-connect; empty generates a code at startup. |
 | `server_tools` | list[str] | `[]` | R/W | enable built-in tools |
 | `server_tools_allow_unauth` | bool | `false` | R/W | Allow tools/MCP on a non-loopback address without an API key. |
-| `server_tools_runtime` | str | `` | R/W | runtime used for built-in server tools. |
+| `server_tools_runtime` | str | `""` | R/W | runtime used for built-in server tools. |
 | `sleep_idle_seconds` | int | `-1` | R/W | if >0, server will sleep after this many seconds of idle time |
 | `slot_prompt_similarity` | float | `0.1` | R/W | slot prompt similarity. |
-| `slot_save_path` | str | `` | R/W | slot save path |
+| `slot_save_path` | str | `""` | R/W | slot save path |
 | `sse_ping_interval` | int | `30` | R/W | SSE ping interval in seconds |
 | `ssl_file_cert` | str | `""` | R/W | ssl file cert |
 | `ssl_file_key` | str | `""` | R/W | ssl file key |
@@ -328,7 +328,7 @@ The central configuration object. Controls model loading, inference, sampling, s
 | `timeout_write` | int | `timeout_read` | R/W | http write timeout in seconds |
 | `ui` | bool | `true` | R/W | enable UI |
 | `ui_agent` | bool | `false` | R/W | Enable agent mode in Llama Chat without server tools or the MCP proxy. |
-| `ui_config_json` | str | `` | R/W | UI config json |
+| `ui_config_json` | str | `""` | R/W | UI config json |
 | `ui_mcp_proxy` | bool | `false` | R/W | UI MCP proxy |
 | `ui_mcp_proxy_allow_private_urls` | bool | `false` | R/W | allow the MCP CORS proxy to reach local or private addresses |
 | `use_jinja` | bool | `true` | R/W |  |
@@ -414,9 +414,10 @@ Sampling parameters that control token generation strategy. Access via `params.s
 | `dry_penalty_last_n` | int | `64` | R/W | how many tokens to scan for repetitions (0 = disable penalty, -1 = context size) |
 | `dynatemp_exponent` | float | `1.00` | R/W | controls how entropy maps to temperature in dynamic temperature sampler |
 | `dynatemp_range` | float | `0.00` | R/W | 0.0 = disabled |
-| `generation_prompt` | str | `` | R/W | The assistant generation prompt already prefilled into the prompt. |
+| `generation_prompt` | str | `""` | R/W | The assistant generation prompt already prefilled into the prompt. |
 | `grammar` | CommonGrammar | `` | R/W | optional grammar constraint (user / output-format / tool-calls) |
 | `ignore_eos` | bool | `false` | R/W | ignore end-of-sentence |
+| `json_schema` | str | `""` | R/W | Default JSON Schema for chat requests, supplied as a JSON string and applied through the chat template. |
 | `logit_bias` | list[LlamaLogitBias] | `[]` | R/W | logit biases to apply |
 | `logit_bias_eog` | list[LlamaLogitBias] | `[]` | R/W | pre-calculated logit biases for EOG tokens |
 | `min_keep` | int | `0` | R/W | 0 = disabled, otherwise samplers should return at least min_keep tokens |
@@ -433,7 +434,7 @@ Sampling parameters that control token generation strategy. Access via `params.s
 | `penalty_repeat` | float | `1.00` | R/W | 1.0 = disabled |
 | `reasoning_budget_end` | list[list[int]] | `[]` | R/W | end tag token sequences; the first tag is used as the forcing sequence |
 | `reasoning_budget_forced` | list[int] | `[]` | R/W | forced sequence (message + first end tag) |
-| `reasoning_budget_message` | str | `` | R/W | message injected before end tag when budget exhausted |
+| `reasoning_budget_message` | str | `""` | R/W | message injected before end tag when budget exhausted |
 | `reasoning_budget_start` | list[int] | `[]` | R/W | start tag token sequence |
 | `reasoning_budget_tokens` | int | `-1` | R/W | -1 = disabled, >= 0 = token budget |
 | `reasoning_control` | bool | `false` | R/W | create the budget sampler on demand so reasoning can be ended at runtime |
@@ -498,8 +499,8 @@ N-gram cache file parameters for lookup decoding. Access via `params.speculative
 
 | Property | Type | Default | R/W | Description |
 |:---------|:-----|:--------|:---:|:------------|
-| `lookup_cache_dynamic` | str | `` | R/W | Path to a dynamic n-gram cache file that is updated during generation for lookup decoding. |
-| `lookup_cache_static` | str | `` | R/W | Path to a static (pre-built, read-only) n-gram cache file for lookup decoding. |
+| `lookup_cache_dynamic` | str | `""` | R/W | Path to a dynamic n-gram cache file that is updated during generation for lookup decoding. |
+| `lookup_cache_static` | str | `""` | R/W | Path to a static (pre-built, read-only) n-gram cache file for lookup decoding. |
 
 ---
 

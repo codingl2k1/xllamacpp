@@ -97,6 +97,21 @@ def test_invalid_model_diagnostics(tmp_path, margins):
     assert "failed to load model" in message
 
 
+def test_server_rejects_malformed_default_json_schema(model_path):
+    params = xlc.CommonParams()
+    params.model.path = str(Path(model_path) / "stories15M-q4_0.gguf")
+    params.port = 0
+    params.n_ctx = 128
+    params.n_gpu_layers = 0
+    params.warmup = False
+    params.sampling.json_schema = "{"
+
+    with pytest.raises(
+        RuntimeError, match=r"model parameters: params\.sampling\.json_schema must contain valid JSON"
+    ):
+        xlc.Server(params)
+
+
 @pytest.mark.parametrize("container", [tuple, list, None])
 def test_retry_preserves_explicit_settings(model_path, container):
     params = xlc.CommonParams()

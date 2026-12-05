@@ -444,6 +444,15 @@ cdef class CommonParamsSampling:
         self.p.grammar = deref(value.p)
 
     @property
+    def json_schema(self) -> str:
+        """Default JSON Schema for chat requests, supplied as a JSON string and applied through the chat template."""
+        return self.p.json_schema
+
+    @json_schema.setter
+    def json_schema(self, value: str):
+        self.p.json_schema = value
+
+    @property
     def logit_bias(self) -> list[LlamaLogitBias]:
         """logit biases to apply
         

@@ -9,6 +9,7 @@ import threading
 from typing import Dict, Any
 from contextlib import closing
 from pathlib import Path
+from textwrap import dedent
 import shutil
 import subprocess
 
@@ -66,6 +67,53 @@ def wait_for_sleep(server_url, timeout=10.0):
             return
         time.sleep(0.1)
     pytest.fail(f"Server did not go to sleep within {timeout} seconds")
+
+
+def test_tool_task_endpoints_when_tools_enabled(model_path):
+    # A subprocess gives native shutdown a deadline while the client stays connected.
+    code = dedent('''
+        import json
+        import sys
+
+        import requests
+        import xllamacpp as xlc
+
+        params = xlc.CommonParams()
+        params.model.path = sys.argv[1]
+        params.port = 0
+        params.n_ctx = 128
+        params.n_gpu_layers = 0
+        params.warmup = False
+        params.server_tools = ["read_file"]
+        server = xlc.Server(params)
+        tasks_url = f"{server.listening_address}/tools/tasks"
+
+        task = {"conv_id": "test", "id": 1}
+        assert requests.get(f"{tasks_url}/output", params=task, timeout=5).status_code == 404
+        assert requests.delete(tasks_url, params=task, timeout=5).status_code == 404
+        assert requests.post(
+            tasks_url, json={"conv_id": "test", "from_exec_id": 1}, timeout=5
+        ).status_code == 404
+
+        with requests.get(
+            f"{tasks_url}/events", params={"conv_ids": "test"}, stream=True, timeout=5
+        ) as response:
+            assert response.status_code == 200
+            assert response.headers["Content-Type"].startswith("text/event-stream")
+            events = (
+                json.loads(line[6:])
+                for line in response.iter_lines(chunk_size=1)
+                if line.startswith(b"data: ")
+            )
+            assert next(events) == {"event": "snapshot", "tasks": []}
+            del server
+            assert next(events, None) is None
+        ''')
+    subprocess.run(
+        [sys.executable, "-c", code, str(Path(model_path) / "stories15M-q4_0.gguf")],
+        check=True,
+        timeout=20,
+    )
 
 
 class TestServerHTTP:
@@ -347,6 +395,10 @@ class TestServerHTTP:
             (requests.post, "/cors-proxy"),
             (requests.get, "/tools"),
             (requests.post, "/tools"),
+            (requests.get, "/tools/tasks/events"),
+            (requests.get, "/tools/tasks/output"),
+            (requests.post, "/tools/tasks"),
+            (requests.delete, "/tools/tasks"),
         ):
             response = method(f"{server_url}{path}")
             assert response.status_code == 403
