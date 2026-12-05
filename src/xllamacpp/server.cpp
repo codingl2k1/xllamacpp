@@ -268,26 +268,28 @@ static bool server_setup_features(server_http_context &     ctx_http,
         ctx_http.get("/tools", ex_wrapper(tools.handle_get));
         ctx_http.post("/tools", ex_wrapper(tools.handle_post));
         ctx_http.get("/tools/tasks/events", ex_wrapper([&tools, &sse_stopping](const server_http_req & req) {
-            struct stream_request {
-                const std::function<bool()> should_stop;
-                const server_http_req request;
+                         struct stream_request {
+                             const std::function<bool()> should_stop;
+                             const server_http_req       request;
 
-                stream_request(const server_http_req & req, const std::atomic<bool> & stopping)
-                    : should_stop([&stopping, disconnected = req.should_stop]() {
-                          return stopping.load(std::memory_order_relaxed) || disconnected();
-                      }),
-                      request{req.params, req.headers, req.path, req.query_string, req.body, req.files, should_stop} {}
-            };
-            // The upstream SSE producer keeps a reference to its request until the stream closes.
-            auto stream = std::make_shared<stream_request>(req, sse_stopping);
-            auto res = tools.handle_tasks_events(stream->request);
-            if (res->is_stream()) {
-                res->next = [stream = std::move(stream), next = std::move(res->next)](std::string & chunk) {
-                    return !stream->should_stop() && next(chunk);
-                };
-            }
-            return res;
-        }));
+                             stream_request(const server_http_req & req, const std::atomic<bool> & stopping) :
+                                 should_stop([&stopping, disconnected = req.should_stop]() {
+                                     return stopping.load(std::memory_order_relaxed) || disconnected();
+                                 }),
+                                 request{ req.params, req.headers, req.path,   req.query_string,
+                                          req.body,   req.files,   should_stop } {}
+                         };
+                         // The upstream SSE producer keeps a reference to its request until the stream closes.
+                         auto stream = std::make_shared<stream_request>(req, sse_stopping);
+                         auto res    = tools.handle_tasks_events(stream->request);
+                         if (res->is_stream()) {
+                             res->next = [stream = std::move(stream),
+                                          next   = std::move(res->next)](std::string & chunk) {
+                                 return !stream->should_stop() && next(chunk);
+                             };
+                         }
+                         return res;
+                     }));
         ctx_http.get("/tools/tasks/output", ex_wrapper(tools.handle_tasks_output));
         ctx_http.post("/tools/tasks", ex_wrapper(tools.handle_tasks_create));
         ctx_http.del("/tools/tasks", ex_wrapper(tools.handle_tasks_stop));
@@ -403,7 +405,7 @@ static void init_impl(common_params &                           params,
         }
     }
 
-    result.stage = "model parameters";
+    result.stage        = "model parameters";
     const auto & schema = params.sampling.json_schema;
     if (!schema.empty() && json::parse_no_throw(schema).is_discarded()) {
         result.detail = "params.sampling.json_schema must contain valid JSON";
