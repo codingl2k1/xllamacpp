@@ -113,6 +113,7 @@ def test_tool_task_endpoints_when_tools_enabled(model_path):
         [sys.executable, "-c", code, str(Path(model_path) / "stories15M-q4_0.gguf")],
         check=True,
         timeout=20,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
     )
 
 
