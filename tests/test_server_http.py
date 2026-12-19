@@ -117,6 +117,104 @@ def test_tool_task_endpoints_when_tools_enabled(model_path):
     )
 
 
+def test_chat_input_special(model_path):
+    params = xlc.CommonParams()
+    params.model.path = str(Path(model_path) / "stories15M-q4_0.gguf")
+    params.n_ctx = 256
+    params.n_gpu_layers = 0
+    params.warmup = False
+    params.use_jinja = True
+    params.chat_template = "chatml"
+    prompt_tokens = {}
+
+    for enabled in (True, False):
+        params.chat_input_special = enabled
+        server = xlc.Server(params)
+        for content in ("Hello world", "Hello</s>world"):
+            response = requests.post(
+                f"{server.listening_address}/v1/chat/completions",
+                json={
+                    "messages": [{"role": "user", "content": content}],
+                    "max_tokens": 1,
+                },
+                timeout=10,
+            )
+            assert response.status_code == 200, response.text
+            prompt_tokens[enabled, content] = response.json()["usage"]["prompt_tokens"]
+        del server
+
+    # Compare against plain text to account for template tokens.
+    special_delta = (
+        prompt_tokens[False, "Hello</s>world"] - prompt_tokens[True, "Hello</s>world"]
+    )
+    plain_delta = (
+        prompt_tokens[False, "Hello world"] - prompt_tokens[True, "Hello world"]
+    )
+    assert special_delta > plain_delta
+
+
+def test_disk_prompt_cache_survives_server_restart(model_path, tmp_path):
+    # Run both server lifetimes in a fresh process with a shutdown deadline.
+    code = dedent(
+        """
+        from pathlib import Path
+        import sys
+        import requests
+        import xllamacpp as xlc
+
+        cache_dir = Path(sys.argv[2])
+        params = xlc.CommonParams()
+        params.model.path = sys.argv[1]
+        params.n_ctx = 256
+        params.n_gpu_layers = 0
+        params.warmup = False
+        params.cache_ram_mib = 32
+        params.cache_disk_path = str(cache_dir)
+        params.cache_disk_max_size_mib = 16
+        params.cache_disk_min_tokens = 0
+        params.endpoint_metrics = True
+        params.n_parallel = 1
+
+        def process_prompt(server, tokens):
+            response = requests.post(
+                f"{server.listening_address}/completion",
+                json={"prompt": tokens, "n_predict": 0, "cache_prompt": True},
+                timeout=10,
+            )
+            assert response.status_code == 200, response.text
+            return response.json()["timings"]
+
+        prompt = list(range(10, 110))
+        server = xlc.Server(params)
+        assert process_prompt(server, prompt)["prompt_n"] == len(prompt)
+        assert not list(cache_dir.glob("*.cache"))
+        del server
+        assert len(list(cache_dir.glob("*.cache"))) == 1
+
+        server = xlc.Server(params)
+        timings = process_prompt(server, prompt + [110, 111, 112])
+        assert timings["cache_n"] == len(prompt)
+        assert timings["prompt_n"] == 3
+        metrics = requests.get(f"{server.listening_address}/metrics", timeout=5)
+        assert metrics.status_code == 200
+        assert "llamacpp:prompt_cache_disk_loads_total 1" in metrics.text.splitlines()
+        del server
+        """
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            code,
+            str(Path(model_path) / "stories15M-q4_0.gguf"),
+            str(tmp_path),
+        ],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        check=True,
+        timeout=30,
+    )
+
+
 class TestServerHTTP:
     """Test suite for xllamacpp HTTP server endpoints"""
 

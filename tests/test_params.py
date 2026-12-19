@@ -24,6 +24,15 @@ def test_common_params_sampling():
     params.sampling.adaptive_decay = 0.95
     assert params.sampling.adaptive_decay == approx(0.95)
 
+    assert params.sampling.top_n_sigma == approx(-1.0)
+    params.sampling.top_n_sigma = 2.5
+    assert params.sampling.top_n_sigma == approx(2.5)
+    assert params.sampling.dry_sequence_breakers == ["\n", ":", '"', "*"]
+    params.sampling.dry_sequence_breakers = ["\n", "结束"]
+    assert params.sampling.dry_sequence_breakers == ["\n", "结束"]
+    params.sampling.dry_sequence_breakers = []
+    assert params.sampling.dry_sequence_breakers == []
+
     # Test new reasoning budget fields
     assert params.sampling.reasoning_budget_tokens == -1
     params.sampling.reasoning_budget_tokens = 100
@@ -79,6 +88,77 @@ def test_common_params_sampling():
     # assert params.no_perf is False
 
 
+def test_sampling_explicit_flags():
+    sampling = xlc.CommonParams().sampling
+    config = xlc.common_params_sampling_config
+    settings = (
+        ("samplers", sampling.samplers, config.COMMON_PARAMS_SAMPLING_CONFIG_SAMPLERS),
+        ("top_k", 20, config.COMMON_PARAMS_SAMPLING_CONFIG_TOP_K),
+        ("top_p", 0.8, config.COMMON_PARAMS_SAMPLING_CONFIG_TOP_P),
+        ("min_p", 0.04, config.COMMON_PARAMS_SAMPLING_CONFIG_MIN_P),
+        ("xtc_probability", 0.2, config.COMMON_PARAMS_SAMPLING_CONFIG_XTC_PROBABILITY),
+        ("xtc_threshold", 0.2, config.COMMON_PARAMS_SAMPLING_CONFIG_XTC_THRESHOLD),
+        ("temp", 0.6, config.COMMON_PARAMS_SAMPLING_CONFIG_TEMP),
+        ("penalty_last_n", 32, config.COMMON_PARAMS_SAMPLING_CONFIG_PENALTY_LAST_N),
+        ("penalty_repeat", 1.1, config.COMMON_PARAMS_SAMPLING_CONFIG_PENALTY_REPEAT),
+        ("mirostat", 2, config.COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT),
+        ("mirostat_tau", 4.0, config.COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_TAU),
+        ("mirostat_eta", 0.2, config.COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_ETA),
+    )
+    mask = 1 << 63
+    sampling.user_sampling_config = mask
+    for name, value, flag in settings:
+        setattr(sampling, name, value)
+        mask |= int(flag)
+        assert sampling.user_sampling_config == mask
+
+    sampling.user_sampling_config = (1 << 64) - 1
+    assert sampling.user_sampling_config == (1 << 64) - 1
+    for invalid in (-1, 1 << 64):
+        with pytest.raises(OverflowError):
+            sampling.user_sampling_config = invalid
+    sampling.user_sampling_config = 0
+    assert sampling.user_sampling_config == 0
+
+
+@pytest.mark.parametrize("field", ["logit_bias", "logit_bias_eog"])
+def test_logit_bias_values(field):
+    params = xlc.CommonParams()
+    sampling = params.sampling
+    assert getattr(sampling, field) == []
+    entries = [xlc.LlamaLogitBias(5, -1.5), xlc.LlamaLogitBias(12, 0.25)]
+    setattr(sampling, field, entries)
+    entries[0].bias = 0.0
+
+    result = getattr(sampling, field)
+    assert [(entry.token, entry.bias) for entry in result] == [(5, -1.5), (12, 0.25)]
+    result[0].bias = 2.0
+    assert getattr(sampling, field)[0].bias == -1.5
+    setattr(sampling, field, result)
+    assert getattr(sampling, field)[0].bias == 2.0
+    with pytest.raises(TypeError):
+        setattr(sampling, field, [None])
+    assert getattr(sampling, field)[0].bias == 2.0
+
+    params.sampling = xlc.CommonParams().sampling
+    assert getattr(sampling, field) == []
+    assert result[0].token == 5
+    assert result[0].bias == 2.0
+
+
+def test_offload_devices():
+    params = xlc.CommonParams()
+    for model_params in (params, params.speculative.draft):
+        assert model_params.devices == ""
+        model_params.devices = "none"
+        assert model_params.devices == "none"
+        with pytest.raises(ValueError, match="invalid device"):
+            model_params.devices = "nonexistent-device"
+        assert model_params.devices == "none"
+        model_params.devices = ""
+        assert model_params.devices == ""
+
+
 def test_enum_values():
     assert xlc.GGML_MAX_N_THREADS == 512
     assert xlc.GGML_ROPE_TYPE_VISION == 24
@@ -86,7 +166,8 @@ def test_enum_values():
     assert xlc.ggml_numa_strategy.GGML_NUMA_STRATEGY_COUNT == 5
     assert xlc.ggml_type.GGML_TYPE_Q2_0 == 42
     assert xlc.ggml_type.GGML_TYPE_F8_E4M3 == 43
-    assert xlc.ggml_type.GGML_TYPE_COUNT == 44
+    assert xlc.ggml_type.GGML_TYPE_PTQ1_0 == 143
+    assert xlc.ggml_type.GGML_TYPE_COUNT == 144
     assert xlc.ggml_backend_dev_type.GGML_BACKEND_DEVICE_TYPE_ACCEL == 3
     assert xlc.llama_rope_scaling_type.LLAMA_ROPE_SCALING_TYPE_MAX_VALUE == 3
     assert xlc.llama_pooling_type.LLAMA_POOLING_TYPE_RANK == 4
@@ -112,6 +193,54 @@ def test_enum_values():
     assert xlc.common_speculative_type.COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK == 5
     assert xlc.common_speculative_type.COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2 == 6
     assert xlc.common_speculative_type.COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR == 7
+
+
+def test_moe_cache_fit_keep():
+    params = xlc.CommonParams()
+    assert params.moe_cache_fit is False
+    params.moe_cache_fit = True
+    assert params.moe_cache_fit is True
+
+    keep = params.moe_cache_fit_keep
+    flags = (
+        "load_mode",
+        "threads",
+        "threads_batch",
+        "n_ubatch",
+        "n_batch",
+        "cpu_share",
+    )
+    for flag in flags:
+        assert getattr(keep, flag) is False
+        setattr(keep, flag, True)
+        assert getattr(params.moe_cache_fit_keep, flag) is True
+        setattr(keep, flag, False)
+
+    params.load_mode = xlc.llama_load_mode.LLAMA_LOAD_MODE_MMAP
+    params.cpuparams.n_threads = 2
+    params.cpuparams_batch.n_threads = 3
+    params.n_ubatch = 128
+    params.n_batch = 256
+    params.moe_cache_cpu_share = 0.25
+    assert all(getattr(keep, flag) for flag in flags)
+
+    copied = xlc.CommonParams()
+    copied.moe_cache_fit_keep = keep
+    assert all(getattr(copied.moe_cache_fit_keep, flag) for flag in flags)
+    copied.moe_cache_fit_keep.n_batch = False
+    assert keep.n_batch is True
+    del params
+    assert keep.n_batch is True
+
+    fresh = xlc.CommonParams()
+    fresh.speculative.draft.cpuparams.n_threads = 4
+    fresh.speculative.draft.cpuparams_batch.n_threads = 4
+    assert fresh.moe_cache_fit_keep.threads is False
+    assert fresh.moe_cache_fit_keep.threads_batch is False
+    fresh.cpuparams = copied.cpuparams
+    fresh.cpuparams_batch = copied.cpuparams_batch
+    assert fresh.moe_cache_fit_keep.threads is True
+    assert fresh.moe_cache_fit_keep.threads_batch is True
 
 
 def test_common_params():
@@ -333,6 +462,9 @@ def test_common_params():
     assert params.cache_idle_slots is True
     params.cache_idle_slots = False
     assert params.cache_idle_slots is False
+    assert params.kv_unified_preempt is True
+    params.kv_unified_preempt = False
+    assert params.kv_unified_preempt is False
     assert params.n_ctx_checkpoints == 32
     assert params.kv_unified_per_slot == 0
     params.kv_unified_per_slot = 256
@@ -342,8 +474,25 @@ def test_common_params():
     assert params.checkpoint_min_step == 100
     assert params.cache_ram_mib == 8192
     assert params.cache_ram_explicit is False
-    params.cache_ram_explicit = True
+    params.cache_ram_mib = 64
+    assert params.cache_ram_mib == 64
     assert params.cache_ram_explicit is True
+    params.cache_ram_explicit = False
+    assert params.cache_ram_explicit is False
+    assert params.cache_disk_path == ""
+    params.cache_disk_path = "/tmp/prompt-cache"
+    assert params.cache_disk_path == "/tmp/prompt-cache"
+    assert params.cache_disk_max_size_mib == -1
+    params.cache_disk_max_size_mib = 64
+    assert params.cache_disk_max_size_mib == 64
+    for invalid_size in (0, -2):
+        with pytest.raises(ValueError, match="positive or -1"):
+            params.cache_disk_max_size_mib = invalid_size
+    assert params.cache_disk_min_tokens == 1024
+    params.cache_disk_min_tokens = 0
+    assert params.cache_disk_min_tokens == 0
+    with pytest.raises(ValueError, match="non-negative"):
+        params.cache_disk_min_tokens = -1
     assert params.server_connect is False
     params.server_connect = True
     assert params.server_connect is True
@@ -387,6 +536,9 @@ def test_common_params():
     params.enable_reasoning = 1
     assert params.enable_reasoning == 1
     assert params.prefill_assistant is True
+    assert params.chat_input_special is True
+    params.chat_input_special = False
+    assert params.chat_input_special is False
 
     assert params.api_keys == []
     assert params.ssl_file_key == ""
@@ -405,9 +557,6 @@ def test_common_params():
     assert params.ui is True
     params.ui = False
     assert params.ui is False
-    assert params.ui_agent is False
-    params.ui_agent = True
-    assert params.ui_agent is True
     assert params.ui_mcp_proxy_allow_private_urls is False
     params.ui_mcp_proxy_allow_private_urls = True
     assert params.ui_mcp_proxy_allow_private_urls is True
@@ -439,6 +588,9 @@ def test_common_params():
     assert params.models_preset_hf == ""
     params.models_preset_hf = "hf-org/presets"
     assert params.models_preset_hf == "hf-org/presets"
+    assert params.service_sock == ""
+    params.service_sock = "/tmp/service.sock"
+    assert params.service_sock == "/tmp/service.sock"
 
     assert params.log_json is False
 
@@ -482,6 +634,9 @@ def test_common_params():
     assert params.n_save_freq == 0
     assert params.i_chunk == 0
     assert params.imat_dat == 0
+    assert params.n_probe_chunks == 2
+    params.n_probe_chunks = 5
+    assert params.n_probe_chunks == 5
 
     assert params.process_output is False
     assert params.compute_ppl is True
@@ -492,6 +647,9 @@ def test_common_params():
     params.activation_statistics = True
     assert params.activation_statistics is True
     assert params.parse_special is False
+    assert params.dkl_probe is False
+    params.dkl_probe = True
+    assert params.dkl_probe is True
 
     assert params.n_pca_batch == 100
     assert params.n_pca_iterations == 1000
@@ -569,6 +727,9 @@ def test_common_params():
     params.sampling.samplers = "top_k;top_p;min_p;temperature;dry;typ_p;xtc"
     assert params.sampling.samplers == "top_k;top_p;min_p;temperature;dry;typ_p;xtc"
     assert params.speculative.draft.n_ubatch == 0
+    assert params.speculative.draft.ctx_paired is False
+    params.speculative.draft.ctx_paired = True
+    assert params.speculative.draft.ctx_paired is True
     params.speculative.draft.n_ubatch = 64
     assert params.speculative.draft.n_ubatch == 64
     assert params.speculative.draft.cache_type_k == xlc.ggml_type.GGML_TYPE_F16

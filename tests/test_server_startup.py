@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from textwrap import dedent
 
 import pytest
 
@@ -110,6 +111,84 @@ def test_server_rejects_malformed_default_json_schema(model_path):
         RuntimeError, match=r"model parameters: params\.sampling\.json_schema must contain valid JSON"
     ):
         xlc.Server(params)
+
+
+@pytest.mark.parametrize(
+    "field,error",
+    [
+        ("service_sock", "service-sock needs router mode"),
+        (
+            "chat_input_special",
+            "no-chat-input-special is not compatible with --no-jinja",
+        ),
+        ("cache_disk_path", "cache_disk_path is not a directory"),
+        ("hostnames", "no HTTP listening addresses configured"),
+    ],
+)
+def test_server_rejects_invalid_configuration(model_path, tmp_path, field, error):
+    params = xlc.CommonParams()
+    params.model.path = str(Path(model_path) / "stories15M-q4_0.gguf")
+    params.n_ctx = 128
+    params.n_gpu_layers = 0
+    params.warmup = False
+    if field == "chat_input_special":
+        params.chat_input_special = False
+        params.use_jinja = False
+    elif field == "hostnames":
+        params.hostnames = []
+    else:
+        setattr(params, field, str(tmp_path / "missing"))
+
+    with pytest.raises(RuntimeError, match=error):
+        xlc.Server(params)
+
+    # Failed startup must release the HTTP and streaming subsystems.
+    setattr(params, field, getattr(xlc.CommonParams(), field))
+    params.use_jinja = True
+    server = xlc.Server(params)
+    assert server.startup_attempts == 1
+    assert server.listening_address.startswith("http://127.0.0.1:")
+
+
+def test_encoder_decoder_model_slot_preparation(tmp_path):
+    gguf = pytest.importorskip("gguf")
+    path = tmp_path / "encoder-decoder.gguf"
+    # Only model metadata is needed to test the slot adjustment before loading.
+    writer = gguf.GGUFWriter(str(path), arch="t5")
+    writer.add_uint32("t5.decoder_start_token_id", 0)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    code = dedent(
+        """
+        import sys
+        import xllamacpp as xlc
+
+        params = xlc.CommonParams()
+        params.model.path = sys.argv[1]
+        params.n_parallel = 4
+        params.n_gpu_layers = 0
+        params.fit_params = False
+        params.warmup = False
+        try:
+            xlc.Server(params)
+        except RuntimeError as error:
+            assert "model loading" in str(error)
+        else:
+            raise AssertionError("metadata-only GGUF should fail model loading")
+        """
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", code, str(path)],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert "encoder-decoder model, using n_parallel = 1" in process.stderr
 
 
 @pytest.mark.parametrize("container", [tuple, list, None])

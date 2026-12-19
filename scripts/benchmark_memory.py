@@ -72,6 +72,7 @@ def build_harness(binary, log):
         "cpp-httplib",
         "mtmd",
         "vendor-hash",
+        "vendor-wuffs",
         "llama-common-base",
         "llama-common",
         "llguidance",

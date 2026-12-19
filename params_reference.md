@@ -11,6 +11,7 @@ It lists **all Python-accessible properties** of each configuration class, along
 - [CommonParams](#commonparams)
 - [CommonParamsDiffusion](#commonparamsdiffusion)
 - [CommonParamsModel](#commonparamsmodel)
+- [CommonParamsMoeCacheFitKeep](#commonparamsmoecachefitkeep)
 - [CommonParamsSampling](#commonparamssampling)
 - [CommonParamsSpeculative](#commonparamsspeculative)
 - [CommonParamsSpeculativeDraft](#commonparamsspeculativedraft)
@@ -27,8 +28,8 @@ LoRA adapter info. Create via `xlc.CommonAdapterLoraInfo(path, scale)`.
 
 | Property | Type | Default | R/W | Description |
 |:---------|:-----|:--------|:---:|:------------|
-| `path` | str | `""` | R/W | LoRA adapter file path. |
-| `scale` | float | `` | R/W | LoRA adapter scale factor. |
+| `path` | str | `''` | R/W | LoRA adapter file path. |
+| `scale` | float | `1.0` | R/W | LoRA adapter scale factor. |
 
 ---
 
@@ -98,8 +99,8 @@ The central configuration object. Controls model loading, inference, sampling, s
 
 | Property | Type | Default | R/W | Description |
 |:---------|:-----|:--------|:---:|:------------|
-| `n_pca_batch` | int | `100` | R/W | start processing from this chunk |
-| `n_pca_iterations` | int | `1000` | R/W | start processing from this chunk |
+| `n_pca_batch` | int | `100` | R/W | Batch size for PCA in the control-vector generator. |
+| `n_pca_iterations` | int | `1000` | R/W | Number of iterations for PCA in the control-vector generator. |
 
 ### Control Vector
 
@@ -122,12 +123,15 @@ The central configuration object. Controls model loading, inference, sampling, s
 
 | Property | Type | Default | R/W | Description |
 |:---------|:-----|:--------|:---:|:------------|
+| `devices` | str | `""` | R/W | Comma-separated offload devices. Empty selects automatically, 'none' disables offloading. |
 | `fit_params` | bool | `true` | R/W | whether to fit unset model/context parameters to free device memory |
 | `fit_params_min_ctx` | int | `4096` | R/W | minimum context size to set when trying to reduce memory use |
 | `fit_params_print` | bool | `false` | R/W | print the estimated required memory to run the model |
 | `fit_params_target` | list[int] | `std::vector<size_t>(llama_max_devices(), 1024 * 1024*1024)` | R/W | margin per device in bytes for fitting parameters to free memory |
 | `main_gpu` | int | `0` | R/W | the GPU that is used for scratch and small tensors |
 | `moe_cache_cpu_share` | float | `0.0` | R/W | share of the MoE cache misses computed on the CPU instead of uploaded |
+| `moe_cache_fit` | bool | `false` | R/W | Automatically choose unset MoE cache parameters according to available memory and CPUs. |
+| `moe_cache_fit_keep` | [CommonParamsMoeCacheFitKeep](#commonparamsmoecachefitkeep) | `` | R/W | Parameters preserved during MoE cache fitting. Assigning the corresponding Python settings sets these flags automatically. Clear a flag to allow automatic fitting where applicable. See [CommonParamsMoeCacheFitKeep](#commonparamsmoecachefitkeep). |
 | `moe_cache_size` | int | `0` | R/W | GPU cache size in bytes for the MoE experts kept in the CPU, split among the GPUs like the layers |
 | `n_gpu_layers` | int | `-1` | R/W | number of layers to store in VRAM, -1 is auto, <= -2 is all |
 | `no_extra_bufts` | bool | `false` | R/W | disable extra buffer types (used for weight repacking) |
@@ -143,9 +147,11 @@ The central configuration object. Controls model loading, inference, sampling, s
 |:---------|:-----|:--------|:---:|:------------|
 | `activation_statistics` | bool | `false` | R/W | generate data to calculate activation based statistics |
 | `compute_ppl` | bool | `true` | R/W | whether to compute perplexity |
+| `dkl_probe` | bool | `false` | R/W | Measure the degrade-one delta-KL of each tensor. |
 | `i_chunk` | int | `0` | R/W | start processing from this chunk |
 | `imat_dat` | int | `0` | R/W | whether the legacy imatrix.dat format should be output (gguf <= 0 < dat) |
 | `n_out_freq` | int | `10` | R/W | output the imatrix every n_out_freq iterations |
+| `n_probe_chunks` | int | `2` | R/W | Number of chunks scored by the delta-KL probe per tensor. |
 | `n_save_freq` | int | `0` | R/W | save the imatrix every n_save_freq iterations |
 | `parse_special` | bool | `false` | R/W | whether to parse special tokens during imatrix tokenization |
 | `process_output` | bool | `false` | R/W | collect data for the output tensor |
@@ -272,10 +278,14 @@ The central configuration object. Controls model loading, inference, sampling, s
 |:---------|:-----|:--------|:---:|:------------|
 | `api_keys` | list[str] | `[]` | R/W | list of api keys |
 | `api_prefix` | str | `""` | R/W |  |
+| `cache_disk_max_size_mib` | int | `-1` | R/W | Maximum size of the disk prompt cache in MiB (-1 for no limit). |
+| `cache_disk_min_tokens` | int | `1024` | R/W | Minimum number of prompt tokens to save to the disk cache. |
+| `cache_disk_path` | str | `""` | R/W | Existing directory for the experimental disk prompt cache (empty disables it). Requires the RAM prompt cache. |
 | `cache_idle_slots` | bool | `true` | R/W | save and clear idle slots upon starting a new task |
 | `cache_prompt` | bool | `true` | R/W | whether to enable prompt caching |
-| `cache_ram_explicit` | bool | `false` | R/W | set by --cache-ram, decision models disable the cache otherwise |
+| `cache_ram_explicit` | bool | `false` | R/W | Whether the RAM prompt cache size was explicitly configured. Setting cache_ram_mib enables this flag, including for decision models that disable the RAM cache by default. |
 | `cache_ram_mib` | int | `8192` | R/W | -1 = no limit, 0 - disable, 1 = 1 MiB, etc. |
+| `chat_input_special` | bool | `true` | R/W | Recognize special token strings in user input. Disabling this requires Jinja and is experimental. |
 | `chat_template` | str | `""` | R/W | chat template |
 | `checkpoint_min_step` | int | `8192` | R/W | minimum spacing between context checkpoints |
 | `cors_credentials` | bool | `true` | R/W |  |
@@ -292,6 +302,7 @@ The central configuration object. Controls model loading, inference, sampling, s
 | `force_pure_content_parser` | bool | `false` | R/W | force pure content parser |
 | `hostnames` | list[str] | `{"127.0.0.1"}` | R/W | server listening hostnames. |
 | `kv_unified_per_slot` | int | `0` | R/W | maximum context per parallel slot; 0 leaves it unset. |
+| `kv_unified_preempt` | bool | `true` | R/W | preempt and recompute a request when the unified KV cache is full |
 | `log_json` | bool | `false` | R/W | log json |
 | `mcp_servers_config` | str | `""` | R/W | path to JSON file with MCP server definitions |
 | `mcp_servers_json` | str | `""` | R/W | inline JSON with MCP server definitions |
@@ -318,6 +329,7 @@ The central configuration object. Controls model loading, inference, sampling, s
 | `server_tools` | list[str] | `[]` | R/W | enable built-in tools |
 | `server_tools_allow_unauth` | bool | `false` | R/W | Allow tools/MCP on a non-loopback address without an API key. |
 | `server_tools_runtime` | str | `""` | R/W | runtime used for built-in server tools. |
+| `service_sock` | str | `""` | R/W | UNIX socket of the router service API (empty disables it). The Python Server API requires a single model and rejects a service socket. |
 | `sleep_idle_seconds` | int | `-1` | R/W | if >0, server will sleep after this many seconds of idle time |
 | `slot_prompt_similarity` | float | `0.1` | R/W | slot prompt similarity. |
 | `slot_save_path` | str | `""` | R/W | slot save path |
@@ -327,7 +339,6 @@ The central configuration object. Controls model loading, inference, sampling, s
 | `timeout_read` | int | `3600` | R/W | http read timeout in seconds |
 | `timeout_write` | int | `timeout_read` | R/W | http write timeout in seconds |
 | `ui` | bool | `true` | R/W | enable UI |
-| `ui_agent` | bool | `false` | R/W | Enable agent mode in Llama Chat without server tools or the MCP proxy. |
 | `ui_config_json` | str | `""` | R/W | UI config json |
 | `ui_mcp_proxy` | bool | `false` | R/W | UI MCP proxy |
 | `ui_mcp_proxy_allow_private_urls` | bool | `false` | R/W | allow the MCP CORS proxy to reach local or private addresses |
@@ -345,7 +356,7 @@ The central configuration object. Controls model loading, inference, sampling, s
 
 | Property | Type | Default | R/W | Description |
 |:---------|:-----|:--------|:---:|:------------|
-| `tensor_buft_overrides` | str | `` | R/W |  |
+| `tensor_buft_overrides` | str | `""` | R/W |  |
 
 ### Text-to-Speech
 
@@ -399,6 +410,21 @@ Model path and source parameters. Access via `params.model`.
 
 ---
 
+## CommonParamsMoeCacheFitKeep
+
+Flags controlling which explicitly configured parameters MoE cache fitting preserves. Access via `params.moe_cache_fit_keep`.
+
+| Property | Type | Default | R/W | Description |
+|:---------|:-----|:--------|:---:|:------------|
+| `cpu_share` | bool | `false` | R/W | Preserve the configured CPU share of MoE cache misses during fitting. |
+| `load_mode` | bool | `false` | R/W | Preserve the configured model load mode during MoE cache fitting. |
+| `n_batch` | bool | `false` | R/W | Preserve the configured logical batch size during MoE cache fitting. |
+| `n_ubatch` | bool | `false` | R/W | Preserve the configured physical batch size during MoE cache fitting. |
+| `threads` | bool | `false` | R/W | Preserve the configured CPU thread count during MoE cache fitting. |
+| `threads_batch` | bool | `false` | R/W | Preserve the configured batch thread count during MoE cache fitting. |
+
+---
+
 ## CommonParamsSampling
 
 Sampling parameters that control token generation strategy. Access via `params.sampling`.
@@ -412,15 +438,16 @@ Sampling parameters that control token generation strategy. Access via `params.s
 | `dry_base` | float | `1.75` | R/W | 0.0 = disabled;      multiplier * base ^ (length of sequence before token - allowed length) |
 | `dry_multiplier` | float | `0.0` | R/W | 0.0 = disabled;      DRY repetition penalty for tokens extending repetition: |
 | `dry_penalty_last_n` | int | `64` | R/W | how many tokens to scan for repetitions (0 = disable penalty, -1 = context size) |
+| `dry_sequence_breakers` | list[str] | `{"\n", ":", "\"", "*"}` | R/W | Strings that break sequences for the DRY repetition penalty. |
 | `dynatemp_exponent` | float | `1.00` | R/W | controls how entropy maps to temperature in dynamic temperature sampler |
 | `dynatemp_range` | float | `0.00` | R/W | 0.0 = disabled |
 | `generation_prompt` | str | `""` | R/W | The assistant generation prompt already prefilled into the prompt. |
 | `grammar` | CommonGrammar | `` | R/W | optional grammar constraint (user / output-format / tool-calls) |
 | `ignore_eos` | bool | `false` | R/W | ignore end-of-sentence |
 | `json_schema` | str | `""` | R/W | Default JSON Schema for chat requests, supplied as a JSON string and applied through the chat template. |
-| `logit_bias` | list[LlamaLogitBias] | `[]` | R/W | logit biases to apply |
-| `logit_bias_eog` | list[LlamaLogitBias] | `[]` | R/W | pre-calculated logit biases for EOG tokens |
-| `min_keep` | int | `0` | R/W | 0 = disabled, otherwise samplers should return at least min_keep tokens |
+| `logit_bias` | list[LlamaLogitBias] | `[]` | R/W | Logit biases to apply. Construct entries with `xlc.LlamaLogitBias(token, bias)`. Assign the returned list after editing its entries to apply the changes. |
+| `logit_bias_eog` | list[LlamaLogitBias] | `[]` | R/W | Pre-calculated logit biases for EOG tokens. Construct entries with `xlc.LlamaLogitBias(token, bias)`. Assign the returned list after editing its entries to apply the changes. |
+| `min_keep` | int | `0` | R/W | Minimum number of tokens a sampler should retain (0 disables the minimum). |
 | `min_p` | float | `0.05` | R/W | 0.0 = disabled |
 | `mirostat` | int | `0` | R/W | 0 = disabled, 1 = mirostat, 2 = mirostat 2.0 |
 | `mirostat_eta` | float | `0.10` | R/W | learning rate |
@@ -443,9 +470,10 @@ Sampling parameters that control token generation strategy. Access via `params.s
 | `temp` | float | `0.80` | R/W | <= 0.0 to sample greedily, 0.0 to not output probabilities |
 | `timing_per_token` | bool | `false` | R/W |  |
 | `top_k` | int | `40` | R/W | <= 0 to use vocab size. |
+| `top_n_sigma` | float | `-1.00` | R/W | Keep tokens within this many standard deviations of the highest logit (negative disables). |
 | `top_p` | float | `0.95` | R/W | 1.0 = disabled |
 | `typ_p` | float | `1.00` | R/W | typical_p, 1.0 = disabled |
-| `user_sampling_config` | int | `0` | R/W | bitfield to track user-specified samplers |
+| `user_sampling_config` | int | `0` | R/W | Unsigned 64-bit mask of explicitly configured sampling settings. Assigning a setting with a corresponding common_params_sampling_config flag sets that bit to preserve the value when the model supplies sampling defaults. Clear a bit to allow the model default for that setting. |
 | `xtc_probability` | float | `0.00` | R/W | 0.0 = disabled |
 | `xtc_threshold` | float | `0.10` | R/W | > 0.5 disables XTC |
 
@@ -465,7 +493,7 @@ Speculative decoding parameters. Access via `params.speculative`.
 | `ngram_simple` | [CommonParamsSpeculativeNgramMap](#commonparamsspeculativengrammap) | `` | R | Parameters for the `COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE` method. See [CommonParamsSpeculativeNgramMap](#commonparamsspeculativengrammap). |
 | `synth_len` | float | `-1.0` | R/W | synthetic speculative acceptance length; -1 disables it. |
 | `synth_rates` | list[float] | `[]` | R/W | synthetic speculative acceptance rates. |
-| `types` | list[common_speculative_type] | `{ COMMON_SPECULATIVE_TYPE_NONE }` | R/W | List of speculative decoding methods to enable. Draft-model-free methods: `COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE`, `NGRAM_MAP_K`, `NGRAM_MAP_K4V`, `NGRAM_MOD`, `NGRAM_CACHE`. Draft-model methods: `COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE`, `DRAFT_MTP`, `DRAFT_EAGLE3`, `DRAFT_DFLASH`, `DRAFT_DSPARK`. Not required when only a draft model path is set — draft decoding is enabled automatically. |
+| `types` | list[common_speculative_type] | `{ COMMON_SPECULATIVE_TYPE_NONE }` | R/W | List of speculative decoding methods to enable. Draft-model-free methods: `COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE`, `NGRAM_MAP_K`, `NGRAM_MAP_K4V`, `NGRAM_MOD`, `NGRAM_CACHE`. Draft-model methods: `COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE`, `DRAFT_MTP`, `DRAFT_EAGLE3`, `DRAFT_DFLASH`, `DRAFT_DSPARK`, `DRAFT_DFLASH2`, `DRAFT_LILICORR`. Setting a draft model path also enables draft decoding automatically. |
 
 ---
 
@@ -480,7 +508,8 @@ Draft-model speculative decoding parameters. Access via `params.speculative.draf
 | `cache_type_v` | ggml_type | `GGML_TYPE_F16` | R/W | KV cache data type for V in the draft model. |
 | `cpuparams` | [CpuParams](#cpuparams) | `` | R/W | CPU threading/scheduling parameters for the draft model's non-batch path. See [CpuParams](#cpuparams). |
 | `cpuparams_batch` | [CpuParams](#cpuparams) | `` | R/W | CPU threading/scheduling parameters for the draft model's batch path. See [CpuParams](#cpuparams). |
-| `devices` | str | `` | R/W | Devices to use for draft-model offloading (comma-separated device names, or 'none' to disable). |
+| `ctx_paired` | bool | `false` | R/W | Whether the draft context can share compute buffers with the target context during memory fitting. Server sets this flag when loading a model. |
+| `devices` | str | `""` | R/W | Comma-separated device names for draft-model offloading. Empty selects automatically, 'none' disables offloading. |
 | `mparams` | [CommonParamsModel](#commonparamsmodel) | `` | R/W | Draft model location. Set `mparams.path` to a smaller, same-family GGUF — draft and target models must share the same tokenizer/vocabulary. Setting a path automatically enables draft-model speculative decoding. See [CommonParamsModel](#commonparamsmodel). |
 | `n_gpu_layers` | int | `-1` | R/W | Number of draft-model layers to store in VRAM (-1 = use default). |
 | `n_max` | int | `3` | R/W | Maximum number of tokens the draft model proposes per step. Larger windows accept more tokens per target-model pass but waste compute when drafts are rejected. |
@@ -489,7 +518,7 @@ Draft-model speculative decoding parameters. Access via `params.speculative.draf
 | `p_min` | float | `0.0` | R/W | Minimum probability for a drafted token to be accepted (greedy verification); tokens below it are rejected. |
 | `p_split` | float | `0.1` | R/W | Probability threshold used to split the draft sequence during adaptive drafting. |
 | `probabilistic` | bool | `false` | R/W | sample the draft and verify by rejection, instead of argmax and match |
-| `tensor_buft_overrides` | str | `` | R/W | Tensor buffer-type overrides for the draft model. |
+| `tensor_buft_overrides` | str | `""` | R/W | Tensor buffer-type overrides for the draft model. |
 
 ---
 

@@ -109,6 +109,48 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("TYPE MISMATCH: common_params.label", result.stdout)
 
+    def test_anonymous_struct_member_type(self):
+        self.header.write_text(
+            HEADER.replace(
+                "    bool enabled = false;",
+                """    bool enabled = false;
+    struct { bool threads = false; } keep;
+""",
+            )
+        )
+        pxd = PXD.replace(
+            "    ctypedef struct common_params:",
+            '    cdef cppclass common_keep "decltype(common_params::keep)":\n'
+            "        c_bool threads\n"
+            "    ctypedef struct common_params:\n"
+            "        common_keep keep",
+        )
+        self.pxd.write_text(pxd)
+        self.pyx.write_text(
+            PYX + "\ncdef class Keep:\n"
+            "    cdef xllamacpp.common_keep *p\n"
+            "    def threads(self) -> bool:\n"
+            "        return self.p.threads\n"
+        )
+        report = self.repo / "report.json"
+        result = self.run_audit("--json", str(report))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads(report.read_text())
+        self.assertEqual(data["fields"], 10)
+        self.assertEqual(data["review_notes"], [])
+
+        self.pxd.write_text(pxd.replace("c_bool threads", "int threads"))
+        result = self.run_audit()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("TYPE MISMATCH: common_keep.threads", result.stdout)
+
+        self.pxd.write_text(
+            pxd.replace("c_bool threads", "c_bool threads\n        c_bool removed")
+        )
+        result = self.run_audit()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("REMOVED FIELD: common_keep.removed", result.stdout)
+
     def test_missing_and_removed_enum_members_are_detected(self):
         self.pxd.write_text(PXD.replace("        MODE_ON", "        MODE_REMOVED"))
         result = self.run_audit()

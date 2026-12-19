@@ -9,7 +9,7 @@
 """
 xllamacpp: a thin cython wrapper of llama.cpp
 """
-from libc.stdint cimport int32_t, uint32_t, int8_t, uint16_t
+from libc.stdint cimport int32_t, uint32_t, int8_t, uint16_t, uint64_t
 from libc.stddef cimport size_t
 from libcpp cimport bool as c_bool
 from libcpp.vector cimport vector
@@ -74,26 +74,26 @@ def json_schema_to_grammar(schema) -> str:
 
 
 cdef class LlamaLogitBias:
-    cdef xllamacpp.llama_logit_bias *p
-    cdef object owner
+    """Token ID and logit bias for a sampling configuration."""
+    cdef xllamacpp.llama_logit_bias p
 
     @staticmethod
-    cdef LlamaLogitBias from_ptr(xllamacpp.llama_logit_bias *p, object owner):
+    cdef LlamaLogitBias from_value(const xllamacpp.llama_logit_bias & value):
         cdef LlamaLogitBias wrapper = LlamaLogitBias.__new__(LlamaLogitBias)
-        wrapper.p = p
-        wrapper.owner = owner
+        wrapper.p = value
         return wrapper
 
-    def __init__(self):
-        raise Exception(f"Can't construct an instance of {type(self).__name__}")
+    def __init__(self, int32_t token=0, float bias=0.0):
+        self.p.token = token
+        self.p.bias = bias
 
     @property
     def token(self) -> int:
-        """token token"""
+        """Token ID."""
         return self.p.token
 
     @token.setter
-    def token(self, int value):
+    def token(self, int32_t value):
         self.p.token = value
 
     @property
@@ -104,6 +104,16 @@ cdef class LlamaLogitBias:
     @bias.setter
     def bias(self, float value):
         self.p.bias = value
+
+
+cdef vector[xllamacpp.llama_logit_bias] _logit_bias_vector(list elems):
+    cdef vector[xllamacpp.llama_logit_bias] vec
+    cdef LlamaLogitBias elem
+    for elem in elems:
+        if elem is None:
+            raise TypeError("logit bias entries must be LlamaLogitBias instances")
+        vec.push_back(elem.p)
+    return vec
 
 
 cdef class CommonParamsSampling:
@@ -126,12 +136,12 @@ cdef class CommonParamsSampling:
             "\trepeat_last_n = %d, repeat_penalty = %.3f, frequency_penalty = %.3f, presence_penalty = %.3f\n"
             "\tdry_multiplier = %.3f, dry_base = %.3f, dry_allowed_length = %d, dry_penalty_last_n = %d\n"
             "\tadaptive_target = %.3f, adaptive_decay = %.3f\n"
-            "\ttop_k = %d, top_p = %.3f, min_p = %.3f, xtc_probability = %.3f, xtc_threshold = %.3f, typical_p = %.3f, temp = %.3f\n"
+            "\ttop_k = %d, top_p = %.3f, min_p = %.3f, xtc_probability = %.3f, xtc_threshold = %.3f, typical_p = %.3f, top_n_sigma = %.3f, temp = %.3f\n"
             "\tmirostat = %d, mirostat_lr = %.3f, mirostat_ent = %.3f" % (
                 self.penalty_last_n, self.penalty_repeat, self.penalty_freq, self.penalty_present,
                 self.dry_multiplier, self.dry_base, self.dry_allowed_length, self.dry_penalty_last_n,
                 self.adaptive_target, self.adaptive_decay,
-                self.top_k, self.top_p, self.min_p, self.xtc_probability, self.xtc_threshold, self.typ_p, self.temp,
+                self.top_k, self.top_p, self.min_p, self.xtc_probability, self.xtc_threshold, self.typ_p, self.top_n_sigma, self.temp,
                 self.mirostat, self.mirostat_eta, self.mirostat_tau)
         )
 
@@ -164,7 +174,7 @@ cdef class CommonParamsSampling:
 
     @property
     def min_keep(self) -> int:
-        """if greater than 0, output the probabilities of top min_keep tokens."""
+        """Minimum number of tokens a sampler should retain (0 disables the minimum)."""
         return self.p.min_keep
 
     @min_keep.setter
@@ -179,6 +189,7 @@ cdef class CommonParamsSampling:
     @top_k.setter
     def top_k(self, int32_t value):
         self.p.top_k = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_TOP_K
 
     @property
     def top_p(self) -> float:
@@ -188,6 +199,7 @@ cdef class CommonParamsSampling:
     @top_p.setter
     def top_p(self, float value):
         self.p.top_p = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_TOP_P
 
     @property
     def min_p(self) -> float:
@@ -197,6 +209,7 @@ cdef class CommonParamsSampling:
     @min_p.setter
     def min_p(self, float value):
         self.p.min_p = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_MIN_P
 
     @property
     def xtc_probability(self) -> float:
@@ -206,6 +219,7 @@ cdef class CommonParamsSampling:
     @xtc_probability.setter
     def xtc_probability(self, float value):
         self.p.xtc_probability = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_XTC_PROBABILITY
 
     @property
     def xtc_threshold(self) -> float:
@@ -215,6 +229,7 @@ cdef class CommonParamsSampling:
     @xtc_threshold.setter
     def xtc_threshold(self, float value):
         self.p.xtc_threshold = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_XTC_THRESHOLD
 
     @property
     def typ_p(self) -> float:
@@ -233,6 +248,7 @@ cdef class CommonParamsSampling:
     @temp.setter
     def temp(self, float value):
         self.p.temp = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_TEMP
 
     @property
     def dynatemp_range(self) -> float:
@@ -260,6 +276,7 @@ cdef class CommonParamsSampling:
     @penalty_last_n.setter
     def penalty_last_n(self, int value):
         self.p.penalty_last_n = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_PENALTY_LAST_N
 
     @property
     def penalty_repeat(self) -> float:
@@ -269,6 +286,7 @@ cdef class CommonParamsSampling:
     @penalty_repeat.setter
     def penalty_repeat(self, float value):
         self.p.penalty_repeat = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_PENALTY_REPEAT
 
     @property
     def penalty_freq(self) -> float:
@@ -331,6 +349,15 @@ cdef class CommonParamsSampling:
         self.p.dry_penalty_last_n = value
 
     @property
+    def dry_sequence_breakers(self) -> list[str]:
+        """Strings that break sequences for the DRY repetition penalty."""
+        return self.p.dry_sequence_breakers
+
+    @dry_sequence_breakers.setter
+    def dry_sequence_breakers(self, value: list[str]):
+        self.p.dry_sequence_breakers = value
+
+    @property
     def adaptive_target(self) -> float:
         """select tokens near this probability (valid range 0.0 to 1.0; negative = disabled)"""
         return self.p.adaptive_target
@@ -356,6 +383,16 @@ cdef class CommonParamsSampling:
     @mirostat.setter
     def mirostat(self, int value):
         self.p.mirostat = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT
+
+    @property
+    def top_n_sigma(self) -> float:
+        """Keep tokens within this many standard deviations of the highest logit (negative disables)."""
+        return self.p.top_n_sigma
+
+    @top_n_sigma.setter
+    def top_n_sigma(self, float value):
+        self.p.top_n_sigma = value
 
     @property
     def mirostat_tau(self) -> float:
@@ -365,6 +402,7 @@ cdef class CommonParamsSampling:
     @mirostat_tau.setter
     def mirostat_tau(self, float value):
         self.p.mirostat_tau = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_TAU
 
     @property
     def mirostat_eta(self) -> float:
@@ -374,6 +412,7 @@ cdef class CommonParamsSampling:
     @mirostat_eta.setter
     def mirostat_eta(self, float value):
         self.p.mirostat_eta = value
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_ETA
 
     @property
     def ignore_eos(self) -> bool:
@@ -403,10 +442,11 @@ cdef class CommonParamsSampling:
 
     @property
     def user_sampling_config(self) -> int:
+        """Bitfield tracking sampling settings explicitly configured by the user."""
         return self.p.user_sampling_config
 
     @user_sampling_config.setter
-    def user_sampling_config(self, int value):
+    def user_sampling_config(self, uint64_t value):
         self.p.user_sampling_config = value
 
     @property
@@ -424,6 +464,7 @@ cdef class CommonParamsSampling:
     def samplers(self, value: str):
         cdef vector[string] split_values = value.split(";")
         self.p.samplers = xllamacpp.common_sampler_types_from_names(split_values)
+        self.p.user_sampling_config |= common_params_sampling_config.COMMON_PARAMS_SAMPLING_CONFIG_SAMPLERS
 
     @property
     def backend_sampling(self) -> bool:
@@ -454,39 +495,27 @@ cdef class CommonParamsSampling:
 
     @property
     def logit_bias(self) -> list[LlamaLogitBias]:
-        """logit biases to apply
-        
-        std_vector[llama_logit_bias] logit_bias
-        """
+        """Logit biases to apply. Returns independent copies of the entries."""
         result = []
         for i in range(self.p.logit_bias.size()):
-            result.append(LlamaLogitBias.from_ptr(&self.p.logit_bias[i], self))
+            result.append(LlamaLogitBias.from_value(self.p.logit_bias[i]))
         return result
 
     @logit_bias.setter
     def logit_bias(self, elems: list[LlamaLogitBias]):
-        cdef vector[xllamacpp.llama_logit_bias] vec
-        for elem in elems:
-            vec.push_back(elem.ptr[0])
-        self.p.logit_bias = vec
+        self.p.logit_bias = _logit_bias_vector(elems)
 
     @property
     def logit_bias_eog(self) -> list[LlamaLogitBias]:
-        """pre-calculated logit biases for EOG tokens
-        
-        std_vector[llama_logit_bias] logit_bias_eog
-        """
+        """Pre-calculated logit biases for EOG tokens. Returns independent copies of the entries."""
         result = []
         for i in range(self.p.logit_bias_eog.size()):
-            result.append(LlamaLogitBias.from_ptr(&self.p.logit_bias_eog[i], self))
+            result.append(LlamaLogitBias.from_value(self.p.logit_bias_eog[i]))
         return result
 
     @logit_bias_eog.setter
     def logit_bias_eog(self, elems: list[LlamaLogitBias]):
-        cdef vector[xllamacpp.llama_logit_bias] vec
-        for elem in elems:
-            vec.push_back(elem.ptr[0])
-        self.p.logit_bias_eog = vec
+        self.p.logit_bias_eog = _logit_bias_vector(elems)
 
     @property
     def generation_prompt(self) -> str:
@@ -583,12 +612,14 @@ cdef class CommonParamsSampling:
 cdef class CpuParams:
     cdef xllamacpp.common_cpu_params *p
     cdef object owner
+    cdef c_bool *keep_threads
 
     @staticmethod
-    cdef CpuParams from_ptr(xllamacpp.common_cpu_params *params, object owner):
+    cdef CpuParams from_ptr(xllamacpp.common_cpu_params *params, object owner, c_bool *keep_threads=NULL):
         cdef CpuParams wrapper = CpuParams.__new__(CpuParams)
         wrapper.p = params
         wrapper.owner = owner
+        wrapper.keep_threads = keep_threads
         return wrapper
 
     def __init__(self):
@@ -602,12 +633,14 @@ cdef class CpuParams:
     @n_threads.setter
     def n_threads(self, value: int):
         self.p.n_threads = value
+        if self.keep_threads != NULL:
+            self.keep_threads[0] = True
 
     @property
     def cpumask(self) -> list[bool]:
         """CPU affinity mask: mask of cpu cores (all-zeros means use default affinity settings)
-        
-        cpumask[GGML_MAX_N_THREADS] is (by default) of size 16
+
+        The mask contains GGML_MAX_N_THREADS entries.
         """
         res = []
         for i in range(GGML_MAX_N_THREADS):
@@ -803,6 +836,15 @@ cdef class CommonParamsSpeculativeDraft:
         self.p.mparams = deref(value.p)
 
     @property
+    def ctx_paired(self) -> bool:
+        """Whether the draft context is paired with the target context for compute-buffer sharing during fitting."""
+        return self.p.ctx_paired
+
+    @ctx_paired.setter
+    def ctx_paired(self, value: bool):
+        self.p.ctx_paired = value
+
+    @property
     def n_gpu_layers(self) -> int:
         """number of layers to store in VRAM for the draft model (-1 - use default)."""
         return self.p.n_gpu_layers
@@ -856,7 +898,7 @@ cdef class CommonParamsSpeculativeDraft:
 
     @property
     def devices(self) -> str:
-        """devices to use for offloading (comma-separated device names, or 'none' to disable)"""
+        """Draft offload devices. Empty selects automatically, 'none' disables offloading."""
         # Convert the vector of device pointers to a comma-separated string of device names
         return c_build_device_string(self.p.devices)
 
@@ -1283,6 +1325,75 @@ cdef class CommonAdapterLoraInfo:
         return f"CommonAdapterLoraInfo(path='{self.path}', scale={self.scale})"
 
 
+cdef class CommonParamsMoeCacheFitKeep:
+    cdef xllamacpp.common_params_moe_cache_fit_keep *p
+    cdef object owner
+
+    @staticmethod
+    cdef CommonParamsMoeCacheFitKeep from_ptr(xllamacpp.common_params_moe_cache_fit_keep *params, object owner):
+        cdef CommonParamsMoeCacheFitKeep wrapper = CommonParamsMoeCacheFitKeep.__new__(CommonParamsMoeCacheFitKeep)
+        wrapper.p = params
+        wrapper.owner = owner
+        return wrapper
+
+    def __init__(self):
+        raise Exception(f"Can't construct an instance of {type(self).__name__}")
+
+    @property
+    def load_mode(self) -> bool:
+        """Preserve the configured model load mode during MoE cache fitting."""
+        return self.p.load_mode
+
+    @load_mode.setter
+    def load_mode(self, value: bool):
+        self.p.load_mode = value
+
+    @property
+    def threads(self) -> bool:
+        """Preserve the configured CPU thread count during MoE cache fitting."""
+        return self.p.threads
+
+    @threads.setter
+    def threads(self, value: bool):
+        self.p.threads = value
+
+    @property
+    def threads_batch(self) -> bool:
+        """Preserve the configured batch thread count during MoE cache fitting."""
+        return self.p.threads_batch
+
+    @threads_batch.setter
+    def threads_batch(self, value: bool):
+        self.p.threads_batch = value
+
+    @property
+    def n_ubatch(self) -> bool:
+        """Preserve the configured physical batch size during MoE cache fitting."""
+        return self.p.n_ubatch
+
+    @n_ubatch.setter
+    def n_ubatch(self, value: bool):
+        self.p.n_ubatch = value
+
+    @property
+    def n_batch(self) -> bool:
+        """Preserve the configured logical batch size during MoE cache fitting."""
+        return self.p.n_batch
+
+    @n_batch.setter
+    def n_batch(self, value: bool):
+        self.p.n_batch = value
+
+    @property
+    def cpu_share(self) -> bool:
+        """Preserve the configured CPU share of MoE cache misses during fitting."""
+        return self.p.cpu_share
+
+    @cpu_share.setter
+    def cpu_share(self, value: bool):
+        self.p.cpu_share = value
+
+
 cdef class CommonParams:
     cdef xllamacpp.common_params p
     cdef list lora_adapter_wrappers
@@ -1317,6 +1428,7 @@ cdef class CommonParams:
     @n_batch.setter
     def n_batch(self, value: int):
         self.p.n_batch = value
+        self.p.moe_cache_fit_keep.n_batch = True
 
     @property
     def n_ubatch(self) -> int:
@@ -1326,6 +1438,7 @@ cdef class CommonParams:
     @n_ubatch.setter
     def n_ubatch(self, value: int):
         self.p.n_ubatch = value
+        self.p.moe_cache_fit_keep.n_ubatch = True
 
     @property
     def n_keep(self) -> int:
@@ -1472,6 +1585,15 @@ cdef class CommonParams:
         self.p.yarn_orig_ctx = value
 
     @property
+    def devices(self) -> str:
+        """Comma-separated offload devices. Empty selects automatically, 'none' disables offloading."""
+        return c_build_device_string(self.p.devices)
+
+    @devices.setter
+    def devices(self, value: str):
+        self.p.devices = c_parse_device_list(value)
+
+    @property
     def n_gpu_layers(self) -> int:
         """number of layers to store in VRAM (-1 - use default)."""
         return self.p.n_gpu_layers
@@ -1520,6 +1642,7 @@ cdef class CommonParams:
     @load_mode.setter
     def load_mode(self, llama_load_mode value):
         self.p.load_mode = value
+        self.p.moe_cache_fit_keep.load_mode = True
 
     @property
     def lazy_mode(self) -> llama_lazy_mode:
@@ -1532,19 +1655,21 @@ cdef class CommonParams:
 
     @property
     def cpuparams(self) -> CpuParams:
-        return CpuParams.from_ptr(&self.p.cpuparams, self)
+        return CpuParams.from_ptr(&self.p.cpuparams, self, &self.p.moe_cache_fit_keep.threads)
 
     @cpuparams.setter
     def cpuparams(self, value: CpuParams):
         self.p.cpuparams = deref(value.p)
+        self.p.moe_cache_fit_keep.threads = True
 
     @property
     def cpuparams_batch(self) -> CpuParams:
-        return CpuParams.from_ptr(&self.p.cpuparams_batch, self)
+        return CpuParams.from_ptr(&self.p.cpuparams_batch, self, &self.p.moe_cache_fit_keep.threads_batch)
 
     @cpuparams_batch.setter
     def cpuparams_batch(self, value: CpuParams):
         self.p.cpuparams_batch = deref(value.p)
+        self.p.moe_cache_fit_keep.threads_batch = True
 
     # @property
     # def cb_eval(self) -> py_sched_eval_callback:
@@ -2253,6 +2378,25 @@ cdef class CommonParams:
     @moe_cache_cpu_share.setter
     def moe_cache_cpu_share(self, value: float):
         self.p.moe_cache_cpu_share = value
+        self.p.moe_cache_fit_keep.cpu_share = True
+
+    @property
+    def moe_cache_fit(self) -> bool:
+        """Automatically choose unset MoE cache parameters according to available memory and CPUs."""
+        return self.p.moe_cache_fit
+
+    @moe_cache_fit.setter
+    def moe_cache_fit(self, value: bool):
+        self.p.moe_cache_fit = value
+
+    @property
+    def moe_cache_fit_keep(self) -> CommonParamsMoeCacheFitKeep:
+        """Flags for parameters to preserve during MoE cache fitting."""
+        return CommonParamsMoeCacheFitKeep.from_ptr(&self.p.moe_cache_fit_keep, self)
+
+    @moe_cache_fit_keep.setter
+    def moe_cache_fit_keep(self, value: CommonParamsMoeCacheFitKeep):
+        self.p.moe_cache_fit_keep = deref(value.p)
 
     @property
     def mmproj(self) -> CommonParamsModel:
@@ -2504,6 +2648,15 @@ cdef class CommonParams:
         self.p.cache_idle_slots = value
 
     @property
+    def kv_unified_preempt(self) -> bool:
+        """Pause and recompute a request when the unified KV cache is full."""
+        return self.p.kv_unified_preempt
+
+    @kv_unified_preempt.setter
+    def kv_unified_preempt(self, value: bool):
+        self.p.kv_unified_preempt = value
+
+    @property
     def n_ctx_checkpoints(self) -> int:
         """max number of context checkpoints per slot"""
         return self.p.n_ctx_checkpoints
@@ -2538,6 +2691,7 @@ cdef class CommonParams:
     @cache_ram_mib.setter
     def cache_ram_mib(self, value: int):
         self.p.cache_ram_mib = value
+        self.p.cache_ram_explicit = True
 
     @property
     def cache_ram_explicit(self) -> bool:
@@ -2547,6 +2701,37 @@ cdef class CommonParams:
     @cache_ram_explicit.setter
     def cache_ram_explicit(self, value: bool):
         self.p.cache_ram_explicit = value
+
+    @property
+    def cache_disk_path(self) -> str:
+        """Directory for the disk prompt cache (requires a RAM prompt cache)."""
+        return self.p.cache_disk_path
+
+    @cache_disk_path.setter
+    def cache_disk_path(self, value: str):
+        self.p.cache_disk_path = value
+
+    @property
+    def cache_disk_max_size_mib(self) -> int:
+        """Maximum size of the disk prompt cache in MiB (-1 for no limit)."""
+        return self.p.cache_disk_max_size_mib
+
+    @cache_disk_max_size_mib.setter
+    def cache_disk_max_size_mib(self, value: int32_t):
+        if value == 0 or value < -1:
+            raise ValueError("cache_disk_max_size_mib must be positive or -1 (no limit)")
+        self.p.cache_disk_max_size_mib = value
+
+    @property
+    def cache_disk_min_tokens(self) -> int:
+        """Minimum number of prompt tokens to save to the disk cache."""
+        return self.p.cache_disk_min_tokens
+
+    @cache_disk_min_tokens.setter
+    def cache_disk_min_tokens(self, value: int32_t):
+        if value < 0:
+            raise ValueError("cache_disk_min_tokens must be non-negative")
+        self.p.cache_disk_min_tokens = value
 
     @property
     def server_connect(self) -> bool:
@@ -2696,6 +2881,15 @@ cdef class CommonParams:
         self.p.prefill_assistant = value
 
     @property
+    def chat_input_special(self) -> bool:
+        """Tokenize special tokens in user input as special tokens. Requires Jinja when disabled."""
+        return self.p.chat_input_special
+
+    @chat_input_special.setter
+    def chat_input_special(self, value: bool):
+        self.p.chat_input_special = value
+
+    @property
     def sleep_idle_seconds(self) -> int:
         """if >0, server will sleep after this many seconds of idle time"""
         return self.p.sleep_idle_seconds
@@ -2769,15 +2963,6 @@ cdef class CommonParams:
     @ui.setter
     def ui(self, value: bool):
         self.p.ui = value
-
-    @property
-    def ui_agent(self) -> bool:
-        """Enable agent mode in Llama Chat without server tools or the MCP proxy."""
-        return self.p.ui_agent
-
-    @ui_agent.setter
-    def ui_agent(self, value: bool):
-        self.p.ui_agent = value
 
     @property
     def ui_mcp_proxy(self) -> bool:
@@ -2936,6 +3121,15 @@ cdef class CommonParams:
     @models_preset_hf.setter
     def models_preset_hf(self, value: str):
         self.p.models_preset_hf = value
+
+    @property
+    def service_sock(self) -> str:
+        """UNIX socket of the router service API. Router mode is disabled in xllamacpp."""
+        return self.p.service_sock
+
+    @service_sock.setter
+    def service_sock(self, value: str):
+        self.p.service_sock = value
 
     @property
     def log_json(self) -> bool:
@@ -3151,6 +3345,15 @@ cdef class CommonParams:
         self.p.imat_dat = value
 
     @property
+    def n_probe_chunks(self) -> int:
+        """Number of chunks scored by the delta-KL probe per tensor."""
+        return self.p.n_probe_chunks
+
+    @n_probe_chunks.setter
+    def n_probe_chunks(self, value: int32_t):
+        self.p.n_probe_chunks = value
+
+    @property
     def process_output(self) -> bool:
         """collect data for the output tensor"""
         return self.p.process_output
@@ -3196,8 +3399,17 @@ cdef class CommonParams:
         self.p.parse_special = value
 
     @property
+    def dkl_probe(self) -> bool:
+        """Measure the degrade-one delta-KL of each tensor."""
+        return self.p.dkl_probe
+
+    @dkl_probe.setter
+    def dkl_probe(self, value: bool):
+        self.p.dkl_probe = value
+
+    @property
     def n_pca_batch(self) -> int:
-        """start processing from this chunk"""
+        """Batch size for PCA in the control-vector generator."""
         return self.p.n_pca_batch
 
     @n_pca_batch.setter
@@ -3206,7 +3418,7 @@ cdef class CommonParams:
 
     @property
     def n_pca_iterations(self) -> int:
-        """start processing from this chunk"""
+        """Number of iterations for PCA in the control-vector generator."""
         return self.p.n_pca_iterations
 
     @n_pca_iterations.setter

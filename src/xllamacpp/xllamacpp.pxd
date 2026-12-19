@@ -1,6 +1,7 @@
 # distutils: language=c++
 
 from libc.stdint cimport int32_t, uint32_t, int64_t, int8_t, uint64_t, uint16_t
+from libcpp cimport bool as c_bool
 from libcpp.string cimport string as std_string
 from libcpp.vector cimport vector as std_vector
 from libcpp.set cimport set as std_set
@@ -91,6 +92,7 @@ cdef extern from "ggml.h":
         GGML_TYPE_Q1_0
         GGML_TYPE_Q2_0
         GGML_TYPE_F8_E4M3
+        GGML_TYPE_PTQ1_0
         GGML_TYPE_COUNT
 
 
@@ -108,6 +110,8 @@ cdef extern from "ggml.h":
 
     ctypedef struct ggml_tensor:
         pass
+
+    ctypedef c_bool (*ggml_abort_callback)(void * data)
 
 
 #------------------------------------------------------------------------------
@@ -160,9 +164,7 @@ cdef extern from "ggml-backend.h":
         # device capabilities
         ggml_backend_dev_caps caps
 
-    ctypedef bint (*ggml_backend_sched_eval_callback)(ggml_tensor * t, bint ask, void * user_data)
-
-    ctypedef bint (*ggml_abort_callback)(void *)
+    ctypedef c_bool (*ggml_backend_sched_eval_callback)(ggml_tensor * t, c_bool ask, void * user_data)
 
     ctypedef struct ggml_backend_device: pass
 
@@ -247,7 +249,7 @@ cdef extern from "llama.h":
         llama_token token
         float bias
 
-    ctypedef bint (*llama_progress_callback)(float progress, void * user_data);
+    ctypedef c_bool (*llama_progress_callback)(float progress, void * user_data)
 
     ctypedef struct llama_sampler_seq_config: pass
 
@@ -335,7 +337,7 @@ cdef extern from "common.h":
         std_string grammar
         common_grammar()
         common_grammar(common_grammar_type t, std_string g)
-        bint empty()
+        c_bool empty() const
 
     cpdef enum  common_params_sampling_config:
         COMMON_PARAMS_SAMPLING_CONFIG_SAMPLERS
@@ -455,6 +457,8 @@ cdef extern from "common.h":
 
         common_params_model mparams  # draft model parameters
 
+        bint ctx_paired  # target and draft contexts can share compute buffers
+
         int32_t n_gpu_layers  # number of layers to store in VRAM for the draft model (-1 - use default)
         int32_t n_ubatch  # physical batch size; 0 uses the target context
 
@@ -521,6 +525,15 @@ cdef extern from "common.h":
         # do not extend this enum unless you absolutely have to
         # in most cases, use COMMON_REASONING_FORMAT_AUTO
         # see: https://github.com/ggml-org/llama.cpp/pull/15408
+
+    # The upstream member is an anonymous struct. Use its actual C++ type.
+    cdef cppclass common_params_moe_cache_fit_keep "decltype(common_params::moe_cache_fit_keep)":
+        c_bool load_mode
+        c_bool threads
+        c_bool threads_batch
+        c_bool n_ubatch
+        c_bool n_batch
+        c_bool cpu_share
 
     ctypedef struct common_params:
         int32_t n_predict          # new tokens to predict
@@ -661,6 +674,8 @@ cdef extern from "common.h":
         ggml_type cache_type_v      # KV cache data type for the V
         size_t moe_cache_size       # GPU cache size for CPU-resident MoE experts
         float moe_cache_cpu_share
+        bint moe_cache_fit
+        common_params_moe_cache_fit_keep moe_cache_fit_keep
 
         common_conversation_mode conversation_mode
 
@@ -699,12 +714,16 @@ cdef extern from "common.h":
         int32_t n_cache_reuse       # min chunk size to reuse from the cache via KV shifting
         bint    cache_prompt        # whether to enable prompt caching
         bint    cache_idle_slots    # save and clear idle slots upon starting a new task
+        bint    kv_unified_preempt  # preempt and recompute a request when the unified KV cache is full
         int32_t n_ctx_checkpoints   # max number of context checkpoints per slot
         int32_t kv_unified_per_slot # max context per parallel slot; 0 = unset
         int32_t checkpoint_min_step # minimum spacing between context checkpoints
         int32_t cache_ram_mib       # -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
 
         bint cache_ram_explicit
+        std_string cache_disk_path
+        int32_t cache_disk_max_size_mib
+        int32_t cache_disk_min_tokens
         bint server_connect
         std_string server_connect_code
 
@@ -726,6 +745,7 @@ cdef extern from "common.h":
         common_reasoning_format reasoning_format
         int32_t enable_reasoning    # -1 = auto, 0 = disable, 1 = enable
         bint prefill_assistant      # if true, any trailing assistant message will be prefilled into the response
+        bint chat_input_special     # tokenize user input as special tokens
         int32_t sleep_idle_seconds  # if >0, server will sleep after this many seconds of idle time
 
         std_vector[std_string] api_keys
@@ -741,7 +761,6 @@ cdef extern from "common.h":
         # UI configs
         bint ui
 
-        bint ui_agent
         bint ui_mcp_proxy
         bint ui_mcp_proxy_allow_private_urls
         std_string ui_config_json
@@ -766,6 +785,7 @@ cdef extern from "common.h":
         int models_memory_margin
         bint models_autoload     # automatically load models when requested via the router server
         std_string models_preset_hf # show a warning about remote presets on router loaded
+        std_string service_sock    # UNIX socket of the router service API
 
         bint log_json
 
@@ -799,12 +819,14 @@ cdef extern from "common.h":
         int32_t n_save_freq      # save the imatrix every n_save_freq iterations
         int32_t i_chunk          # start processing from this chunk
         int8_t  imat_dat         # whether the legacy imatrix.dat format should be output (gguf <= 0 < dat)
+        int32_t n_probe_chunks   # chunks the dkl probe scores per tensor
 
         bint process_output      # collect data for the output tensor
         bint compute_ppl         # whether to compute perplexity
         bint show_statistics     # show imatrix statistics per tensor
         bint activation_statistics # generate activation statistics
         bint parse_special       # whether to parse special tokens during imatrix tokenization
+        bint dkl_probe           # measure the degrade-one delta-KL of each tensor
 
         # cvector-generator params
         int n_pca_batch
