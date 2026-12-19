@@ -88,6 +88,8 @@ inline startup_memory_estimate estimate_startup_memory(common_params params) {
             params.n_outputs_max_per_seq = std::max<int32_t>(1, limits.per_seq);
         }
     }
+    params.speculative.draft.ctx_paired = true;
+    common_moe_cache_fit(params);
     auto mparams = common_model_params_to_llama(params);
     auto cparams = common_context_params_to_llama(params);
     common_fit_apply(params, mparams, cparams);

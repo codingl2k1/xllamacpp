@@ -54,6 +54,14 @@ class RetryDelay:
     detail: str
 
 
+class DownloadCancelled(Exception):
+    """Raised when downloads are cancelled after another file fails."""
+
+
+class Sha256MismatchError(RuntimeError):
+    """Raised when a downloaded file's SHA256 does not match the expected value."""
+
+
 # (filename, url, sha256)
 MODELS = [
     (
@@ -154,17 +162,38 @@ def _retry_after_delay(err: urllib.error.HTTPError, attempt: int) -> RetryDelay:
     return RetryDelay(seconds, detail)
 
 
-def _sleep_before_request() -> None:
-    if REQUEST_START_DELAY > 0:
-        time.sleep(REQUEST_START_DELAY)
+def _check_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise DownloadCancelled()
 
 
-def open_url_with_retries(req: urllib.request.Request, timeout: int, description: str):
+def _sleep_or_cancel(
+    seconds: float, cancel_event: threading.Event | None = None
+) -> None:
+    _check_cancelled(cancel_event)
+    if seconds <= 0:
+        return
+    if cancel_event is None:
+        time.sleep(seconds)
+    elif cancel_event.wait(seconds):
+        raise DownloadCancelled()
+
+
+def _sleep_before_request(cancel_event: threading.Event | None = None) -> None:
+    _sleep_or_cancel(REQUEST_START_DELAY, cancel_event)
+
+
+def open_url_with_retries(
+    req: urllib.request.Request,
+    timeout: int,
+    description: str,
+    cancel_event: threading.Event | None = None,
+):
     """Open a URL, retrying HTTP 429 and transient network errors with backoff."""
     request_timeout = timeout
     for attempt in range(MAX_HTTP_RETRIES + 1):
         try:
-            _sleep_before_request()
+            _sleep_before_request(cancel_event)
             return urllib.request.urlopen(req, timeout=request_timeout)
         except urllib.error.HTTPError as err:
             if err.code != 429 or attempt == MAX_HTTP_RETRIES:
@@ -182,7 +211,7 @@ def open_url_with_retries(req: urllib.request.Request, timeout: int, description
                 f"{MAX_HTTP_RETRIES}...",
                 flush=True,
             )
-            time.sleep(sleep_for)
+            _sleep_or_cancel(sleep_for, cancel_event)
         except (urllib.error.URLError,) + TRANSIENT_NETWORK_ERRORS as err:
             # urllib wraps SSL/connection errors in URLError(reason=...).
             reason = getattr(err, "reason", err)
@@ -201,22 +230,51 @@ def open_url_with_retries(req: urllib.request.Request, timeout: int, description
                 f"{MAX_HTTP_RETRIES}...",
                 flush=True,
             )
-            time.sleep(sleep_for)
+            _sleep_or_cancel(sleep_for, cancel_event)
 
 
-def get_file_info(url: str) -> tuple[str, int] | None:
-    """Follow redirects and get (final_url, file_size) via HEAD request.
+def get_file_info(
+    url: str, cancel_event: threading.Event | None = None
+) -> tuple[str, int] | None:
+    """Follow redirects and get (final_url, file_size) via HEAD or Range probe.
 
-    Returns None if Range is not supported or Content-Length unknown.
+    Returns None if Range is not supported or file size is unknown.
     """
+    _check_cancelled(cancel_event)
     try:
         req = urllib.request.Request(url, method="HEAD")
-        with open_url_with_retries(req, timeout=30, description="file info") as resp:
+        with open_url_with_retries(
+            req, timeout=30, description="file info", cancel_event=cancel_event
+        ) as resp:
             final_url = resp.url  # After redirects.
             accept_ranges = resp.headers.get("Accept-Ranges", "")
             length = resp.headers.get("Content-Length")
-            if accept_ranges.lower() == "bytes" and length:
+            if accept_ranges.lower() == "bytes" and length and length.isdigit():
                 return final_url, int(length)
+    except DownloadCancelled:
+        raise
+    except urllib.error.HTTPError as err:
+        if err.code == 429:
+            raise
+    except Exception:
+        pass
+
+    # Fallback: some hosts (e.g. ModelScope) don't return Content-Length or
+    # Accept-Ranges on HEAD, but support Range on GET after redirect.
+    _check_cancelled(cancel_event)
+    try:
+        req = urllib.request.Request(url, headers={"Range": "bytes=0-0"})
+        with open_url_with_retries(
+            req, timeout=30, description="file range probe", cancel_event=cancel_event
+        ) as resp:
+            if resp.status == 206:
+                content_range = resp.headers.get("Content-Range", "")
+                if "/" in content_range:
+                    total = content_range.rsplit("/", 1)[-1].strip()
+                    if total.isdigit():
+                        return resp.url, int(total)
+    except DownloadCancelled:
+        raise
     except urllib.error.HTTPError as err:
         if err.code == 429:
             raise
@@ -231,57 +289,113 @@ def _write_at(fd: int, data: bytes, offset: int, lock: threading.Lock) -> None:
     Uses os.pwrite when available (atomic positional write).
     Falls back to lock + lseek + write otherwise (e.g. Windows).
     """
+    view = memoryview(data)
+    written = 0
+    total = len(view)
     if hasattr(os, "pwrite"):
-        os.pwrite(fd, data, offset)
+        while written < total:
+            n = os.pwrite(fd, view[written:], offset + written)
+            if n == 0:
+                raise OSError("short write: os.pwrite returned 0")
+            written += n
     else:
         with lock:
             os.lseek(fd, offset, os.SEEK_SET)
-            os.write(fd, data)
+            while written < total:
+                n = os.write(fd, view[written:])
+                if n == 0:
+                    raise OSError("short write: os.write returned 0")
+                written += n
 
 
 def download_chunk(
-    url: str, start: int, end: int, fd: int, lock: threading.Lock
+    url: str,
+    start: int,
+    end: int,
+    fd: int,
+    lock: threading.Lock,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     """Download a byte range and write to fd at the correct offset."""
+    _check_cancelled(cancel_event)
+    expected_bytes = end - start + 1
     req = urllib.request.Request(url)
     req.add_header("Range", f"bytes={start}-{end}")
     with open_url_with_retries(
-        req, timeout=300, description=f"bytes {start}-{end}"
+        req,
+        timeout=300,
+        description=f"bytes {start}-{end}",
+        cancel_event=cancel_event,
     ) as resp:
+        if resp.status != 206:
+            raise RuntimeError(
+                f"Expected HTTP 206 for Range bytes={start}-{end}, got {resp.status}"
+            )
         offset = start
+        bytes_read = 0
         while data := resp.read(READ_CHUNK_SIZE):
+            _check_cancelled(cancel_event)
+            bytes_read += len(data)
+            if bytes_read > expected_bytes:
+                raise RuntimeError(
+                    f"Range bytes={start}-{end} exceeded expected size "
+                    f"({bytes_read} > {expected_bytes})"
+                )
             _write_at(fd, data, offset, lock)
             offset += len(data)
+        if bytes_read != expected_bytes:
+            raise http.client.IncompleteRead(b"", expected_bytes - bytes_read)
 
 
-def download_single_connection(url: str, dest: Path) -> None:
+def download_single_connection(
+    url: str, dest: Path, cancel_event: threading.Event | None = None
+) -> None:
     """Download a file using one HTTP connection with 429 retries."""
+    _check_cancelled(cancel_event)
     try:
         req = urllib.request.Request(url)
         with (
-            open_url_with_retries(req, timeout=300, description=dest.name) as resp,
+            open_url_with_retries(
+                req, timeout=300, description=dest.name, cancel_event=cancel_event
+            ) as resp,
             open(dest, "wb") as out,
         ):
+            content_length = resp.headers.get("Content-Length")
+            expected_length = (
+                int(content_length)
+                if content_length and content_length.isdigit()
+                else None
+            )
+            bytes_read = 0
             while data := resp.read(READ_CHUNK_SIZE):
+                _check_cancelled(cancel_event)
                 out.write(data)
+                bytes_read += len(data)
+            if expected_length is not None and bytes_read != expected_length:
+                raise http.client.IncompleteRead(b"", expected_length - bytes_read)
     except Exception:
         dest.unlink(missing_ok=True)
         raise
 
 
 def download_file(
-    url: str, dest: Path, num_chunks: int, chunk_pool: ThreadPoolExecutor
+    url: str,
+    dest: Path,
+    num_chunks: int,
+    chunk_pool: ThreadPoolExecutor,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     """Download a file using multiple parallel connections (Range requests).
 
     Chunk downloads are submitted to *chunk_pool*.
     Falls back to single-connection download if Range is not supported.
     """
-    file_info = get_file_info(url)
+    _check_cancelled(cancel_event)
+    file_info = get_file_info(url, cancel_event=cancel_event)
 
     # Fallback: single connection (server doesn't support Range, or tiny file).
     if file_info is None or file_info[1] < READ_CHUNK_SIZE * num_chunks:
-        download_single_connection(url, dest)
+        download_single_connection(url, dest, cancel_event=cancel_event)
         return
 
     final_url, file_size = file_info
@@ -291,6 +405,7 @@ def download_file(
     # it is 0 on POSIX (no-op).
     flags = os.O_CREAT | os.O_RDWR | os.O_TRUNC | getattr(os, "O_BINARY", 0)
     fd = os.open(str(dest), flags)
+    failed = False
     try:
         if hasattr(os, "ftruncate"):
             os.ftruncate(fd, file_size)
@@ -303,24 +418,46 @@ def download_file(
         lock = threading.Lock()  # Used only when os.pwrite is unavailable.
 
         chunk_futures: list[Future[None]] = []
-        for i in range(num_chunks):
-            start = i * chunk_size
-            end = file_size - 1 if i == num_chunks - 1 else (i + 1) * chunk_size - 1
-            fut = chunk_pool.submit(download_chunk, final_url, start, end, fd, lock)
-            chunk_futures.append(fut)
+        try:
+            for i in range(num_chunks):
+                _check_cancelled(cancel_event)
+                start = i * chunk_size
+                end = file_size - 1 if i == num_chunks - 1 else (i + 1) * chunk_size - 1
+                try:
+                    fut = chunk_pool.submit(
+                        download_chunk, final_url, start, end, fd, lock, cancel_event
+                    )
+                except RuntimeError:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise DownloadCancelled()
+                    raise
+                chunk_futures.append(fut)
+        finally:
+            # Always wait for already-submitted chunks before closing fd.
+            if chunk_futures:
+                wait(chunk_futures)
 
-        # Wait for all chunks and propagate the first error.
-        done, _ = wait(chunk_futures)
-        for fut in done:
+        # Propagate the first error.
+        for fut in chunk_futures:
             fut.result()  # Raises if the chunk failed.
+    except Exception:
+        failed = True
+        raise
     finally:
         os.close(fd)
+        if failed:
+            dest.unlink(missing_ok=True)
 
 
 def download_one(
-    name: str, url: str, expected_sha: str, chunk_pool: ThreadPoolExecutor
+    name: str,
+    url: str,
+    expected_sha: str,
+    chunk_pool: ThreadPoolExecutor,
+    cancel_event: threading.Event | None = None,
 ) -> str:
     """Download and verify a single model file. Returns a status message."""
+    _check_cancelled(cancel_event)
     dest = MODELS_DIR / name
 
     # If file exists, verify integrity; redownload if mismatch.
@@ -335,19 +472,34 @@ def download_one(
     print(f"Downloading {name} ({CHUNKS_PER_FILE} connections)...", flush=True)
     last_err: Exception | None = None
     for attempt in range(MAX_HTTP_RETRIES + 1):
+        _check_cancelled(cancel_event)
         try:
-            download_file(url, dest, CHUNKS_PER_FILE, chunk_pool)
+            download_file(
+                url, dest, CHUNKS_PER_FILE, chunk_pool, cancel_event=cancel_event
+            )
+            actual = sha256_file(dest)
+            if actual != expected_sha:
+                dest.unlink(missing_ok=True)
+                raise Sha256MismatchError(
+                    f"{name}: SHA256 mismatch after download.\n"
+                    f"  Expected: {expected_sha}\n"
+                    f"  Got:      {actual}"
+                )
             last_err = None
             break
+        except DownloadCancelled:
+            dest.unlink(missing_ok=True)
+            raise
         except urllib.error.HTTPError:
             # HTTP-status errors (404, etc.) are not transient; fail fast.
             dest.unlink(missing_ok=True)
             raise RuntimeError(f"{name}: download failed -- {sys.exc_info()[1]}")
         except Exception as e:
-            # Connection-level / streaming errors (SSL EOF, reset, timeout):
+            # Connection-level / streaming / transient corruption errors:
             # the body read may have died mid-stream, so retry the whole file.
-            last_err = e
             dest.unlink(missing_ok=True)
+            _check_cancelled(cancel_event)
+            last_err = e
             if attempt == MAX_HTTP_RETRIES:
                 break
             sleep_for = NETWORK_ERROR_BASE_SLEEP * (2**attempt)
@@ -357,52 +509,55 @@ def download_one(
                 f"({attempt + 1}/{MAX_HTTP_RETRIES})...",
                 flush=True,
             )
-            time.sleep(sleep_for)
+            _sleep_or_cancel(sleep_for, cancel_event)
     if last_err is not None:
+        if isinstance(last_err, Sha256MismatchError):
+            raise last_err
         raise RuntimeError(f"{name}: download failed -- {last_err}")
-
-    actual = sha256_file(dest)
-    if actual != expected_sha:
-        dest.unlink(missing_ok=True)
-        raise RuntimeError(
-            f"{name}: SHA256 mismatch after download.\n"
-            f"  Expected: {expected_sha}\n"
-            f"  Got:      {actual}"
-        )
 
     return f"  [ok] {name} downloaded and verified"
 
 
 def main() -> int:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    cancel_event = threading.Event()
+    error: Exception | None = None
 
     # Two pools, no deadlock:
     #   file_pool  — runs download_one (submits to chunk_pool, waits)
     #   chunk_pool — runs download_chunk (leaf tasks, never submits sub-tasks)
+    # Exit file_pool before chunk_pool so running file tasks can unwind
+    # cleanly without hitting "cannot schedule new futures after shutdown".
     with ThreadPoolExecutor(
         max_workers=MAX_CONCURRENT_FILES * CHUNKS_PER_FILE
     ) as chunk_pool:
         with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_FILES) as file_pool:
             futures = {
-                file_pool.submit(download_one, name, url, sha, chunk_pool): name
+                file_pool.submit(
+                    download_one, name, url, sha, chunk_pool, cancel_event
+                ): name
                 for name, url, sha in MODELS
             }
 
             for future in as_completed(futures):
-                name = futures[future]
                 try:
                     msg = future.result()
                     print(msg, flush=True)
+                except DownloadCancelled:
+                    continue
                 except Exception as e:
+                    error = e
+                    cancel_event.set()
                     for f in futures:
                         f.cancel()
                     print(
                         f"\n{'=' * 50}\n" f"ERROR: {e}\n" f"{'=' * 50}",
                         file=sys.stderr,
                     )
-                    chunk_pool.shutdown(wait=False, cancel_futures=True)
-                    file_pool.shutdown(wait=False, cancel_futures=True)
-                    return 1
+                    break
+
+    if error is not None:
+        return 1
 
     print(f"\nAll models ready in {MODELS_DIR}/")
     return 0

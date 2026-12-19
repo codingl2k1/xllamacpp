@@ -65,6 +65,7 @@ class CppFieldInfo:
 # Classes we care about
 TARGET_CLASSES = [
     "CommonParams",
+    "CommonParamsMoeCacheFitKeep",
     "CommonParamsSampling",
     "CommonParamsModel",
     "CommonParamsSpeculative",
@@ -81,6 +82,7 @@ TARGET_CLASSES = [
 CLASS_DESCRIPTIONS = {
     "CommonParams": "The central configuration object. Controls model loading, inference, sampling, server behavior, and more. Create via `xlc.CommonParams()`.",
     "CommonParamsSampling": "Sampling parameters that control token generation strategy. Access via `params.sampling`.",
+    "CommonParamsMoeCacheFitKeep": "Flags controlling which explicitly configured parameters MoE cache fitting preserves. Access via `params.moe_cache_fit_keep`.",
     "CommonParamsModel": "Model path and source parameters. Access via `params.model`.",
     "CommonParamsSpeculative": "Speculative decoding parameters. Access via `params.speculative`.",
     "CommonParamsSpeculativeDraft": "Draft-model speculative decoding parameters. Access via `params.speculative.draft`.",
@@ -104,12 +106,34 @@ FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("CommonParams", "models_memory_margin"):
         "MiB of device memory to keep free when loading router models (0 disables accounting). "
         "Router mode is disabled in the Python Server API.",
+    ("CommonParams", "moe_cache_fit_keep"):
+        "Parameters preserved during MoE cache fitting. Assigning the corresponding Python settings sets these flags automatically. "
+        "Clear a flag to allow automatic fitting where applicable. See CommonParamsMoeCacheFitKeep.",
+    ("CommonParams", "cache_ram_explicit"):
+        "Whether the RAM prompt cache size was explicitly configured. Setting cache_ram_mib enables this flag, "
+        "including for decision models that disable the RAM cache by default.",
+    ("CommonParams", "cache_disk_path"):
+        "Existing directory for the experimental disk prompt cache (empty disables it). Requires the RAM prompt cache.",
+    ("CommonParams", "service_sock"):
+        "UNIX socket of the router service API (empty disables it). The Python Server API requires a single model and rejects a service socket.",
+    ("CommonParams", "chat_input_special"):
+        "Recognize special token strings in user input. Disabling this requires Jinja and is experimental.",
+    ("CommonParamsSampling", "user_sampling_config"):
+        "Unsigned 64-bit mask of explicitly configured sampling settings. Assigning a setting with a corresponding "
+        "common_params_sampling_config flag sets that bit to preserve the value when the model supplies sampling defaults. "
+        "Clear a bit to allow the model default for that setting.",
+    ("CommonParamsSampling", "logit_bias"):
+        "Logit biases to apply. Construct entries with `xlc.LlamaLogitBias(token, bias)`. "
+        "Assign the returned list after editing its entries to apply the changes.",
+    ("CommonParamsSampling", "logit_bias_eog"):
+        "Pre-calculated logit biases for EOG tokens. Construct entries with `xlc.LlamaLogitBias(token, bias)`. "
+        "Assign the returned list after editing its entries to apply the changes.",
     # -- CommonParamsSpeculative ------------------------------------------------
     ("CommonParamsSpeculative", "types"):
         "List of speculative decoding methods to enable. Draft-model-free methods: "
         "`COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE`, `NGRAM_MAP_K`, `NGRAM_MAP_K4V`, `NGRAM_MOD`, `NGRAM_CACHE`. "
-        "Draft-model methods: `COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE`, `DRAFT_MTP`, `DRAFT_EAGLE3`, `DRAFT_DFLASH`, `DRAFT_DSPARK`. "
-        "Not required when only a draft model path is set — draft decoding is enabled automatically.",
+        "Draft-model methods: `COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE`, `DRAFT_MTP`, `DRAFT_EAGLE3`, `DRAFT_DFLASH`, `DRAFT_DSPARK`, `DRAFT_DFLASH2`, `DRAFT_LILICORR`. "
+        "Setting a draft model path also enables draft decoding automatically.",
     ("CommonParamsSpeculative", "draft"):
         "Draft-model speculative decoding configuration (draft model path, draft window, acceptance thresholds). "
         "See CommonParamsSpeculativeDraft.",
@@ -140,6 +164,9 @@ FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Draft model location. Set `mparams.path` to a smaller, same-family GGUF — draft and target models must share "
         "the same tokenizer/vocabulary. Setting a path automatically enables draft-model speculative decoding. "
         "See CommonParamsModel.",
+    ("CommonParamsSpeculativeDraft", "ctx_paired"):
+        "Whether the draft context can share compute buffers with the target context during memory fitting. "
+        "Server sets this flag when loading a model.",
     ("CommonParamsSpeculativeDraft", "n_gpu_layers"):
         "Number of draft-model layers to store in VRAM (-1 = use default).",
     ("CommonParamsSpeculativeDraft", "cache_type_k"):
@@ -151,7 +178,7 @@ FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("CommonParamsSpeculativeDraft", "cpuparams_batch"):
         "CPU threading/scheduling parameters for the draft model's batch path. See CpuParams.",
     ("CommonParamsSpeculativeDraft", "devices"):
-        "Devices to use for draft-model offloading (comma-separated device names, or 'none' to disable).",
+        "Comma-separated device names for draft-model offloading. Empty selects automatically, 'none' disables offloading.",
     ("CommonParamsSpeculativeDraft", "tensor_buft_overrides"):
         "Tensor buffer-type overrides for the draft model.",
     # -- CommonParamsSpeculativeNgramMod ----------------------------------------
@@ -190,6 +217,23 @@ def _extract_first_docstring_line(raw: str) -> str:
     return raw.strip()
 
 
+def _constructor_arguments(signature: str) -> dict[str, str]:
+    """Read literal defaults from a simple Python or Cython constructor signature."""
+    # Convert Cython's `float scale=1.0` argument syntax to Python syntax.
+    signature = re.sub(r"([,(])\s*\w+\s+(\w+)(?=\s*[=,)])", r"\1 \2", signature)
+    try:
+        arguments = ast.parse(signature.strip() + "\n    pass").body[0].args
+    except SyntaxError:
+        return {}
+    defaults = {}
+    for arg, default in zip(arguments.args[-len(arguments.defaults):], arguments.defaults):
+        try:
+            defaults[arg.arg] = repr(ast.literal_eval(default))
+        except (ValueError, SyntaxError):
+            continue
+    return defaults
+
+
 def parse_pyx(pyx_path: Path) -> dict[str, ClassInfo]:
     """Parse a .pyx file and extract class / property information."""
     text = pyx_path.read_text(encoding="utf-8")
@@ -202,7 +246,8 @@ def parse_pyx(pyx_path: Path) -> dict[str, ClassInfo]:
     in_setter = False
     in_docstring = False
     docstring_lines: list[str] = []
-    in_cinit = False
+    in_constructor = False
+    argument_defaults: dict[str, str] = {}
     constructor_defaults: dict[str, str] = {}
 
     for line in lines:
@@ -212,7 +257,8 @@ def parse_pyx(pyx_path: Path) -> dict[str, ClassInfo]:
         class_match = re.match(r"^cdef class (\w+)", stripped)
         if class_match:
             cls_name = class_match.group(1)
-            in_cinit = False
+            in_constructor = False
+            argument_defaults = {}
             constructor_defaults = {}
             if cls_name in TARGET_CLASSES:
                 current_class = ClassInfo(name=cls_name)
@@ -227,20 +273,25 @@ def parse_pyx(pyx_path: Path) -> dict[str, ClassInfo]:
         if current_class is None:
             continue
 
-        # Literal assignments in __cinit__ override the upstream defaults.
-        if re.match(r"^    def __cinit__\(", line):
-            in_cinit = True
+        # Literal assignments and constructor arguments override upstream defaults.
+        if re.match(r"^    def __(?:cinit|init)__\(", line):
+            in_constructor = True
+            argument_defaults = _constructor_arguments(line)
         elif re.match(r"^    (?:def |cdef |@)", line):
-            in_cinit = False
-        if in_cinit:
-            assignment = re.match(r"^        self\.p\.(\w+)\s*=\s*(.+)$", line)
+            in_constructor = False
+        if in_constructor:
+            assignment = re.match(r"^        self\.(?:p|_owned_data)\.(\w+)\s*=\s*(.+)$", line)
             if assignment:
+                member, expression = assignment.groups()
+                if expression in argument_defaults:
+                    constructor_defaults[member] = argument_defaults[expression]
+                    continue
                 try:
-                    value = ast.literal_eval(assignment.group(2))
+                    value = ast.literal_eval(expression)
                 except (ValueError, SyntaxError):
                     pass
                 else:
-                    constructor_defaults[assignment.group(1)] = repr(value)
+                    constructor_defaults[member] = repr(value)
 
         # Detect @property decorator
         if stripped == "@property":
@@ -328,6 +379,17 @@ def parse_common_h(h_path: Path) -> dict[str, dict[str, CppFieldInfo]]:
     Returns ``{python_class_name: {field_name: CppFieldInfo}}``.
     """
     text = h_path.read_text(encoding="utf-8")
+    # Give the anonymous MoE fitting flags a name for the struct field parser.
+    keep = re.search(r"\bstruct\s*\{(?P<body>[^{}]*)\}\s*moe_cache_fit_keep\s*;", text)
+    if keep:
+        text = (
+            text[:keep.start()]
+            + "common_params_moe_cache_fit_keep moe_cache_fit_keep;"
+            + text[keep.end():]
+            + "\nstruct common_params_moe_cache_fit_keep {"
+            + keep.group("body")
+            + "};\n"
+        )
     lines = text.splitlines()
 
     structs: dict[str, dict[str, CppFieldInfo]] = {}
@@ -335,6 +397,7 @@ def parse_common_h(h_path: Path) -> dict[str, dict[str, CppFieldInfo]]:
     # Map C++ struct names to Python class names
     struct_to_class = {
         "common_params": "CommonParams",
+        "common_params_moe_cache_fit_keep": "CommonParamsMoeCacheFitKeep",
         "common_params_sampling": "CommonParamsSampling",
         "common_params_model": "CommonParamsModel",
         "common_params_speculative": "CommonParamsSpeculative",
@@ -472,6 +535,7 @@ CLASS_ORDER = [
     "CommonParams",
     "CommonParamsDiffusion",
     "CommonParamsModel",
+    "CommonParamsMoeCacheFitKeep",
     "CommonParamsSampling",
     "CommonParamsSpeculative",
     "CommonParamsSpeculativeDraft",
@@ -513,14 +577,14 @@ COMMON_PARAMS_GROUPS = [
         "embedding", "embd_normalize", "embd_out", "embd_sep", "cls_sep",
     ]),
     ("GPU / Offloading", [
-        "n_gpu_layers", "main_gpu", "tensor_split", "split_mode",
+        "n_gpu_layers", "main_gpu", "devices", "tensor_split", "split_mode",
         "fit_params", "fit_params_print", "fit_params_min_ctx", "fit_params_target",
         "no_kv_offload", "no_op_offload", "no_extra_bufts", "no_host",
-        "moe_cache_size", "moe_cache_cpu_share",
+        "moe_cache_size", "moe_cache_cpu_share", "moe_cache_fit", "moe_cache_fit_keep",
     ]),
     ("IMatrix", [
-        "n_out_freq", "n_save_freq", "i_chunk", "imat_dat",
-        "process_output", "compute_ppl", "show_statistics", "activation_statistics", "parse_special",
+        "n_out_freq", "n_save_freq", "i_chunk", "imat_dat", "n_probe_chunks",
+        "process_output", "compute_ppl", "show_statistics", "activation_statistics", "parse_special", "dkl_probe",
     ]),
     ("Inference", [
         "n_predict", "n_ctx", "n_batch", "n_ubatch", "n_keep", "n_chunks",
@@ -565,18 +629,19 @@ COMMON_PARAMS_GROUPS = [
         "port", "hostnames", "reuse_port", "public_path", "api_prefix", "server_base",
         "server_connect", "server_connect_code",
         "timeout_read", "timeout_write", "n_threads_http",
-        "n_cache_reuse", "cache_prompt", "cache_idle_slots", "n_ctx_checkpoints",
+        "n_cache_reuse", "cache_prompt", "cache_idle_slots", "kv_unified_preempt", "n_ctx_checkpoints",
         "checkpoint_min_step", "kv_unified_per_slot", "cache_ram_mib", "cache_ram_explicit",
+        "cache_disk_path", "cache_disk_max_size_mib", "cache_disk_min_tokens",
         "chat_template", "use_jinja", "enable_chat_template", "force_pure_content_parser",
         "reasoning_format", "enable_reasoning",
-        "prefill_assistant", "sleep_idle_seconds",
+        "prefill_assistant", "chat_input_special", "sleep_idle_seconds",
         "api_keys", "ssl_file_key", "ssl_file_cert",
         "default_template_kwargs", "preserve_reasoning_specified",
         "cors_origins", "cors_origins_explicit", "cors_methods", "cors_headers", "cors_credentials",
-        "ui", "ui_agent", "ui_mcp_proxy", "ui_mcp_proxy_allow_private_urls", "ui_config_json",
+        "ui", "ui_mcp_proxy", "ui_mcp_proxy_allow_private_urls", "ui_config_json",
         "server_tools", "server_tools_runtime", "server_tools_allow_unauth", "mcp_servers_config", "mcp_servers_json",
         "endpoint_slots", "endpoint_props", "endpoint_metrics",
-        "models_dir", "models_preset", "models_preset_hf", "models_max", "models_memory_margin", "models_autoload",
+        "models_dir", "models_preset", "models_preset_hf", "models_max", "models_memory_margin", "models_autoload", "service_sock",
         "log_json", "slot_save_path", "media_path", "media_allow_private_urls", "slot_prompt_similarity", "sse_ping_interval",
     ]),
     ("Sub-params", [
@@ -765,7 +830,9 @@ def _write_prop_row(
     if cpp:
         default = _clean_default(cpp.default)
         if not default:
-            if ptype == "str" and cpp.cpp_type == "std::string":
+            if ptype == "str" and (
+                cpp.cpp_type == "std::string" or cpp.cpp_type.startswith("std::vector<")
+            ):
                 default = '\"\"'
             elif ptype.startswith("list") and cpp.cpp_type.startswith("std::vector<"):
                 default = "[]"

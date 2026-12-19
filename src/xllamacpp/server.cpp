@@ -14,6 +14,7 @@
 #include "build-info.h"
 #include "common.h"
 #include "fit.h"
+#include "http.h"
 #include "llama.h"
 #include "log.h"
 
@@ -69,7 +70,19 @@ static server_http_context::handler_t ex_wrapper(server_http_context::handler_t 
 }
 
 // adjust the params for the role; returns false on a configuration error
-static bool server_prepare_params(common_params & params, server_role_type role_type) {
+static bool server_prepare_params(common_params & params, server_role_type role_type, std::string & detail) {
+    if (role_type != SERVER_ROLE_ROUTER && !params.service_sock.empty()) {
+        detail = "--service-sock needs router mode, which is disabled in xllamacpp";
+        SRV_ERR("%s\n", detail.c_str());
+        return false;
+    }
+
+    if (!params.cache_disk_path.empty() && !fs_is_directory(params.cache_disk_path)) {
+        detail = "cache_disk_path is not a directory: " + params.cache_disk_path;
+        SRV_ERR("%s\n", detail.c_str());
+        return false;
+    }
+
     if (role_type != SERVER_ROLE_ROUTER) {
         // validate batch size for embeddings
         // embeddings require all tokens to be processed in a single ubatch
@@ -78,6 +91,14 @@ static bool server_prepare_params(common_params & params, server_role_type role_
             SRV_WRN("embeddings enabled with n_batch (%d) > n_ubatch (%d)\n", params.n_batch, params.n_ubatch);
             SRV_WRN("setting n_batch = n_ubatch = %d to avoid assertion failure\n", params.n_ubatch);
             params.n_batch = params.n_ubatch;
+        }
+
+        // Encoder-decoder models share cross-attention state across slots.
+        // The server context also checks this after a downloaded model is loaded.
+        if (!params.model.path.empty() && params.n_parallel != 1 &&
+            common_get_gguf_info(params.model.path).is_enc_dec) {
+            SRV_WRN("%s", "encoder-decoder model, using n_parallel = 1\n");
+            params.n_parallel = 1;
         }
 
         if (params.n_parallel < 0) {
@@ -194,7 +215,8 @@ static bool server_setup_features(server_http_context &     ctx_http,
                                   server_mcp &              mcp_mgr,
                                   server_tools &            tools,
                                   server_role_type          role_type,
-                                  const std::atomic<bool> & sse_stopping) {
+                                  const std::atomic<bool> & sse_stopping,
+                                  std::string &             detail) {
     // return 403 for disabled features
     server_http_context::handler_t res_403 = [](const server_http_req &) {
         auto res    = std::make_unique<server_http_res>();
@@ -213,6 +235,18 @@ static bool server_setup_features(server_http_context &     ctx_http,
         SRV_WRN("%s",
                 "security: no API key is set and CORS allows all origins (see "
                 "https://github.com/ggml-org/llama.cpp/pull/25655)\n");
+    }
+
+    if (!params.chat_input_special) {
+        // the legacy template engine does not mark user input
+        if (!params.use_jinja) {
+            detail = "--no-chat-input-special is not compatible with --no-jinja";
+            SRV_ERR("%s\n", detail.c_str());
+            return false;
+        }
+        SRV_WRN("%s",
+                "--no-chat-input-special is experimental and not a security feature, do not rely on it to prevent "
+                "prompt injection\n");
     }
 
     // tools can run shell commands: do not expose them to the network without auth
@@ -330,8 +364,11 @@ static bool server_setup_features(server_http_context &     ctx_http,
 static bool server_on_listening(server_http_context & ctx_http,
                                 const common_params & params,
                                 server_connect &      connect_proc) {
-    for (const auto & address : ctx_http.listening_addresses) {
-        SRV_INF("listening on %s\n", address.c_str());
+    const auto & addresses = ctx_http.listening_addresses;
+    for (auto it = addresses.begin(); it != addresses.end(); ++it) {
+        if (std::find(addresses.begin(), it, *it) == it) {
+            SRV_INF("listening on %s\n", it->c_str());
+        }
     }
 
     if (params.server_connect && !connect_proc.start(params, ctx_http.port)) {
@@ -412,7 +449,7 @@ static void init_impl(common_params &                           params,
         return;
     }
     common_params_print_info(params, true);
-    if (!server_prepare_params(params, SERVER_ROLE_INSTANCE)) {
+    if (!server_prepare_params(params, SERVER_ROLE_INSTANCE, result.detail)) {
         return;
     }
 
@@ -473,8 +510,10 @@ static void init_impl(common_params &                           params,
         ex_wrapper(sse.make_handler([&sse_stopping]() { return sse_stopping.load(std::memory_order_relaxed); })));
 
     result.stage = "server features";
-    if (!server_setup_features(ctx_http, params, mcp_mgr, tools, SERVER_ROLE_INSTANCE, sse_stopping)) {
-        result.detail = "check API keys, tool authentication, and MCP configuration";
+    if (!server_setup_features(ctx_http, params, mcp_mgr, tools, SERVER_ROLE_INSTANCE, sse_stopping, result.detail)) {
+        if (result.detail.empty()) {
+            result.detail = "check API keys, tool authentication, and MCP configuration";
+        }
         return;
     }
 
@@ -483,9 +522,22 @@ static void init_impl(common_params &                           params,
         result.detail = "failed to bind/listen on HTTP address/port";
         return;
     }
+    if (ctx_http.listening_addresses.empty()) {
+        result.detail = "no HTTP listening addresses configured";
+        return;
+    }
+
+    // Upstream uses localhost for display. Preserve the configured numeric
+    // loopback address for clients of the Python listening_address property.
+    listening_address       = ctx_http.listening_addresses.front();
+    const auto & bound_host = params.hostnames.front();
+    if (bound_host == "127.0.0.1" || bound_host == "::1") {
+        listening_address = string_format("%s://%s:%d", ctx_http.is_ssl ? "https" : "http",
+                                          common_http_format_host(bound_host).c_str(), ctx_http.port);
+    }
 
     result.stage                      = "model download";
-    json                     progress = json::object();
+    json                     progress = json::object();  // url -> {done, total}, empty when nothing was downloaded
     server_download_progress dl;
     dl.on_progress = [&](const common_download_progress & p) {
         if (p.total == 0) {
@@ -567,7 +619,6 @@ static void init_impl(common_params &                           params,
         return;
     }
 
-    listening_address   = ctx_http.listening_addresses.front();
     result.success      = true;
     startup_diagnostics = nullptr;
     startup_lock.unlock();
@@ -1003,7 +1054,10 @@ void build_tensor_buffer_overrides(const std::vector<llama_model_tensor_buft_ove
 // Helper function to parse device list
 std::vector<ggml_backend_dev_t> parse_device_list(const std::string & value) {
     std::vector<ggml_backend_dev_t> devices;
-    auto                            dev_names = string_split<std::string>(value, ',');
+    if (value.empty()) {
+        return devices;
+    }
+    auto dev_names = string_split<std::string>(value, ',');
     if (dev_names.empty()) {
         throw std::invalid_argument("no devices specified");
     }
@@ -1028,7 +1082,7 @@ std::string build_device_string(const std::vector<ggml_backend_dev_t> & devices)
         return "";
     }
     if (devices.size() == 1 && devices[0] == nullptr) {
-        return "";
+        return "none";
     }
     std::vector<std::string> names;
     for (size_t i = 0; i < devices.size() - 1; ++i) {  // Skip the trailing nullptr

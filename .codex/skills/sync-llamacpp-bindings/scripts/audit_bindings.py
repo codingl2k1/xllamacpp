@@ -28,6 +28,7 @@ class Record:
 class Bindings:
     headers: set[str] = field(default_factory=set)
     records: dict[str, Record] = field(default_factory=dict)
+    member_types: dict[str, tuple[str, str]] = field(default_factory=dict)
     enums: dict[str, set[str]] = field(default_factory=dict)
     constants: set[str] = field(default_factory=set)
 
@@ -42,11 +43,18 @@ def parse_pxd(path: Path) -> Bindings:
         if header:
             bindings.headers.add(header[1])
         declaration = re.match(
-            r"^    (ctypedef struct|cdef cppclass|cpdef enum|cdef enum)(?:\s+(\w+))?\s*:",
+            r"^    (ctypedef struct|cdef cppclass|cpdef enum|cdef enum)(?:\s+(\w+))?"
+            r'(?:\s+"decltype\((\w+)::(\w+)\)")?\s*:(?:\s+pass)?$',
             line,
         )
         if declaration:
-            kind, owner = declaration.groups()
+            kind, owner, parent, member = declaration.groups()
+            if parent:
+                if kind != "cdef cppclass" or not owner:
+                    raise AuditError(
+                        f"Unsupported member type at {path}:{number}: {line.strip()}"
+                    )
+                bindings.member_types[owner] = (parent, member)
             if "enum" in kind:
                 if owner:
                     bindings.enums[owner] = set()
@@ -109,6 +117,7 @@ def cpp_type(ctype: str, array: str, enum_names: set[str]) -> str:
         "std_map": "std::map",
         "std_set": "std::set",
         "bint": "bool",
+        "c_bool": "bool",
     }.items():
         ctype = re.sub(rf"\b{alias}\b", native, ctype)
     # C APIs may have a function and enum with the same spelling.
@@ -117,10 +126,32 @@ def cpp_type(ctype: str, array: str, enum_names: set[str]) -> str:
     return ctype.replace("[", "<").replace("]", ">") + array
 
 
-def native_schema(command: list[str], source: Path, names: set[str]):
+def native_schema(
+    command: list[str],
+    source: Path,
+    names: set[str],
+    member_types: dict[str, tuple[str, str]],
+):
     records = {}
     methods = {}
     enums = {}
+
+    def collect(name, node):
+        children = node.get("inner", [])
+        # Clang exposes promoted fields of anonymous unions as IndirectFieldDecl.
+        # A named member with an anonymous struct type does not promote its fields.
+        records[name] = {
+            child["name"]
+            for child in children
+            if child.get("kind") in {"FieldDecl", "IndirectFieldDecl"}
+            and child.get("name")
+        }
+        methods[name] = {
+            child["name"]
+            for child in children
+            if child.get("kind") == "CXXMethodDecl" and child.get("name")
+        }
+
     filters = {
         (
             re.match(r"(?:common|ggml|llama)_", name)[0]
@@ -151,25 +182,42 @@ def native_schema(command: list[str], source: Path, names: set[str]):
             if node.get("kind") in {"RecordDecl", "CXXRecordDecl"} and node.get(
                 "completeDefinition"
             ):
-                fields = {}
-
-                def collect(value):
-                    for child in value.get("inner", []):
-                        if child.get("kind") == "FieldDecl" and child.get("name"):
-                            fields[child["name"]] = child["type"]["qualType"]
-                        elif child.get("kind") in {
-                            "RecordDecl",
-                            "CXXRecordDecl",
-                        } and not child.get("name"):
-                            collect(child)
-
-                collect(node)
-                records[name] = fields
-                methods[name] = {
-                    child["name"]
-                    for child in node.get("inner", [])
-                    if child.get("kind") == "CXXMethodDecl" and child.get("name")
-                }
+                collect(name, node)
+                children = node.get("inner", [])
+                for alias, (parent, member) in member_types.items():
+                    if parent != name:
+                        continue
+                    field_node = next(
+                        (
+                            child
+                            for child in children
+                            if child.get("kind") == "FieldDecl"
+                            and child.get("name") == member
+                        ),
+                        None,
+                    )
+                    if field_node is None:
+                        continue
+                    # For `struct { ... } member`, the record declaration and
+                    # field declaration start at the same source location.
+                    begin = field_node["range"]["begin"].get("offset")
+                    nested = next(
+                        (
+                            child
+                            for child in children
+                            if child.get("kind") in {"RecordDecl", "CXXRecordDecl"}
+                            and child.get("completeDefinition")
+                            and not child.get("name")
+                            and begin is not None
+                            and child["range"]["begin"].get("offset") == begin
+                        ),
+                        None,
+                    )
+                    if nested is None:
+                        raise AuditError(
+                            f"Cannot resolve anonymous type decltype({parent}::{member})"
+                        )
+                    collect(alias, nested)
             elif node.get("kind") == "EnumDecl" and node.get("inner"):
                 enums[name] = {
                     child["name"]
@@ -206,7 +254,7 @@ def wrapper_accesses(path: Path, records: dict, methods: dict):
             line for line in body.splitlines() if not line.lstrip().startswith("#")
         )
         names = set(re.findall(r"\bself\.p\.(\w+)", code))
-        for member in sorted(names - records[owner[1]].keys() - methods[owner[1]]):
+        for member in sorted(names - records[owner[1]] - methods[owner[1]]):
             findings.append(f"UNKNOWN PYTHON ACCESS: {name} -> {owner[1]}.{member}")
         count += len(names)
         classes += 1
@@ -241,8 +289,15 @@ def audit(repo: Path, pxd: Path, pyx: Path, clang: str):
         source.write_text(includes)
         names = {name for name, record in bindings.records.items() if record.fields}
         names.update(name for name, members in bindings.enums.items() if members)
-        records, methods, enums = native_schema(command, source, names)
+        names.update(parent for parent, _ in bindings.member_types.values())
+        records, methods, enums = native_schema(
+            command, source, names, bindings.member_types
+        )
         checks = [includes, "#include <type_traits>\n#include <utility>\n"]
+        checks.extend(
+            f"using {alias} = decltype({parent}::{member});\n"
+            for alias, (parent, member) in bindings.member_types.items()
+        )
         for owner, binding in sorted(bindings.records.items()):
             if not binding.fields:
                 continue
@@ -258,7 +313,7 @@ def audit(repo: Path, pxd: Path, pyx: Path, clang: str):
                     f"static_assert(std::is_same<decltype(std::declval<{owner}>().{member}), "
                     f'{cpp_type(ctype, array, set(bindings.enums))}>::value, "TYPE MISMATCH: {owner}.{member}");\n'
                 )
-            extra = records[owner].keys() - binding.fields.keys()
+            extra = records[owner] - binding.fields.keys()
             if extra:
                 notes.append(
                     f"UNBOUND NATIVE FIELDS (review): {owner}: {', '.join(sorted(extra))}"
