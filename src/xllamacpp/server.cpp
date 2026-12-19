@@ -1057,7 +1057,7 @@ std::vector<ggml_backend_dev_t> parse_device_list(const std::string & value) {
     if (value.empty()) {
         return devices;
     }
-    auto                            dev_names = string_split<std::string>(value, ',');
+    auto dev_names = string_split<std::string>(value, ',');
     if (dev_names.empty()) {
         throw std::invalid_argument("no devices specified");
     }
