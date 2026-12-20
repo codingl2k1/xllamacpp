@@ -16,29 +16,122 @@ import subprocess
 import xllamacpp as xlc
 
 
-@pytest.mark.skipif(shutil.which("openssl") is None, reason="requires openssl")
-def test_https_server_uses_native_ssl_configuration(model_path, tmp_path):
-    certificate, key = tmp_path / "certificate.pem", tmp_path / "key.pem"
-    subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-keyout",
-            str(key),
-            "-out",
-            str(certificate),
-            "-days",
-            "1",
-            "-subj",
-            "/CN=localhost",
-        ],
-        check=True,
-        capture_output=True,
+def _find_openssl_candidates():
+    """Return distinct openssl executables in PATH order (plus /usr/bin on POSIX)."""
+    search_dirs = []
+    if path_env := os.environ.get("PATH"):
+        search_dirs.extend(entry for entry in path_env.split(os.pathsep) if entry)
+    if os.name != "nt":
+        search_dirs.append("/usr/bin")
+
+    candidates = []
+    seen = set()
+
+    def add(executable):
+        if not executable:
+            return
+        real = os.path.normcase(os.path.realpath(executable))
+        if real not in seen:
+            seen.add(real)
+            candidates.append(executable)
+
+    add(shutil.which("openssl"))
+    for directory in search_dirs:
+        add(shutil.which("openssl", path=directory))
+    return candidates
+
+
+def _generate_self_signed_certificate(tmp_path):
+    """Generate a localhost self-signed cert/key pair with an isolated openssl config."""
+    candidates = _find_openssl_candidates()
+    if not candidates:
+        pytest.skip("requires openssl")
+
+    config = tmp_path / "openssl.cnf"
+    config.write_text(
+        "[req]\n"
+        "default_md = sha256\n"
+        "distinguished_name = dn\n"
+        "prompt = no\n\n"
+        "[dn]\n"
+        "CN = localhost\n",
+        encoding="utf-8",
     )
+    certificate, key = tmp_path / "certificate.pem", tmp_path / "key.pem"
+    env = {**os.environ, "OPENSSL_CONF": str(config)}
+    env.pop("RANDFILE", None)
+
+    errors = []
+    for openssl in candidates:
+        certificate.unlink(missing_ok=True)
+        key.unlink(missing_ok=True)
+        result = subprocess.run(
+            [
+                openssl,
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                str(key),
+                "-out",
+                str(certificate),
+                "-days",
+                "1",
+                "-config",
+                str(config),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode == 0 and certificate.is_file() and key.is_file():
+            return certificate, key
+        detail = (result.stderr or result.stdout).strip()
+        errors.append(f"{openssl} (exit {result.returncode}): {detail}")
+
+    raise RuntimeError(
+        "Failed to generate self-signed certificate with openssl:\n" + "\n".join(errors)
+    )
+
+
+def test_generate_self_signed_certificate_falls_back_on_broken_openssl(
+    tmp_path, monkeypatch
+):
+    broken = str(tmp_path / "broken-openssl")
+    working = str(tmp_path / "working-openssl")
+    monkeypatch.setattr(
+        sys.modules[__name__], "_find_openssl_candidates", lambda: [broken, working]
+    )
+    monkeypatch.setenv("OPENSSL_CONF", str(tmp_path / "missing.cnf"))
+
+    attempts = []
+
+    def fake_run(cmd, env=None, **kwargs):
+        attempts.append((cmd, env))
+        if cmd[0] == broken:
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="broken openssl"
+            )
+        Path(cmd[cmd.index("-keyout") + 1]).write_text("KEY", encoding="utf-8")
+        Path(cmd[cmd.index("-out") + 1]).write_text("CERT", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    certificate, key = _generate_self_signed_certificate(tmp_path)
+    assert certificate.read_text(encoding="utf-8") == "CERT"
+    assert key.read_text(encoding="utf-8") == "KEY"
+    assert [cmd[0] for cmd, _ in attempts] == [broken, working]
+    expected_config = str(tmp_path / "openssl.cnf")
+    for cmd, env in attempts:
+        assert cmd[cmd.index("-config") + 1] == expected_config
+        assert env["OPENSSL_CONF"] == expected_config
+
+
+def test_https_server_uses_native_ssl_configuration(model_path, tmp_path):
+    certificate, key = _generate_self_signed_certificate(tmp_path)
     params = xlc.CommonParams()
     params.model.path = str(Path(model_path) / "stories15M-q4_0.gguf")
     params.port = 0
