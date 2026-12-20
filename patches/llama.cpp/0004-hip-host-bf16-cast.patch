@@ -1,0 +1,31 @@
+diff --git a/ggml/src/ggml-cuda/convert.cuh b/ggml/src/ggml-cuda/convert.cuh
+index 69a385e57..378694ab4 100644
+--- a/ggml/src/ggml-cuda/convert.cuh
++++ b/ggml/src/ggml-cuda/convert.cuh
+@@ -72,9 +72,26 @@ template<typename dst_t, typename src_t>
+ #endif
+ #endif
+     } else if constexpr(std::is_same_v<dst_t, nv_bfloat16>) {
++#if defined(GGML_USE_HIP) && !defined(__HIP_DEVICE_COMPILE__)
++        // ROCm 7's host __float2bfloat16 lowers through Clang's __bf16 type to
++        // __truncsfbf2, which GCC < 13 libgcc (e.g. Ubuntu 22.04) does not ship.
++        const ggml_bf16_t bf16 = ggml_compute_fp32_to_bf16(float(x));
++        nv_bfloat16 res;
++        static_assert(sizeof(res) == sizeof(bf16), "nv_bfloat16 size mismatch");
++        memcpy(&res, &bf16, sizeof(res));
++        return res;
++#else
+         return __float2bfloat16(float(x));
++#endif
+     } else if constexpr(std::is_same_v<src_t, nv_bfloat16>) {
++#if defined(GGML_USE_HIP) && !defined(__HIP_DEVICE_COMPILE__)
++        ggml_bf16_t bf16;
++        static_assert(sizeof(bf16) == sizeof(x), "nv_bfloat16 size mismatch");
++        memcpy(&bf16, &x, sizeof(bf16));
++        return ggml_compute_bf16_to_fp32(bf16);
++#else
+         return __bfloat162float(x);
++#endif
+     } else if constexpr(std::is_same_v<src_t, float2> && std::is_same_v<dst_t, half2>) {
+         return __float22half2_rn(x);
+     } else if constexpr(std::is_same_v<src_t, nv_bfloat162> && std::is_same_v<dst_t, float2>) {

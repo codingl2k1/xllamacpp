@@ -37,12 +37,19 @@ def copy_library_files():
 
     staged_count = 0
     skipped_count = 0
-    legacy_ui_dir = os.path.join(src_dir, "tools", "ui") + os.sep
+    legacy_ui_dir = os.path.normpath(os.path.join(src_dir, "tools", "ui")) + os.sep
+    shaderc_build_dir = os.path.normpath(os.path.join(src_dir, "vk-shaderc", "sc")) + os.sep
 
     for lib_file in lib_files:
+        norm_lib_file = os.path.normpath(lib_file)
         # The current build produces the UI archive under ui/apps/chat.
         # Ignore leftover archives from builds that used tools/ui.
-        if lib_file.startswith(legacy_ui_dir):
+        if norm_lib_file.startswith(legacy_ui_dir):
+            continue
+        # ggml-vulkan bundles shaderc/glslang/SPIRV-Tools into
+        # vk-shaderc/lib/<config>/[lib]shaderc_combined.{a,lib}; skip the
+        # intermediate component archives under vk-shaderc/sc.
+        if norm_lib_file.startswith(shaderc_build_dir):
             continue
         filename = os.path.basename(lib_file)
         dst_file = os.path.join(dst_dir, filename)

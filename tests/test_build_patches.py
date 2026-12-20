@@ -7,6 +7,7 @@ against a throwaway git repository instead of the real submodule.
 """
 
 import importlib.util
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -325,3 +326,219 @@ def test_rocm_root_candidates_follow_the_configured_compiler(tmp_path, monkeypat
     monkeypatch.setenv("CMAKE_HIP_COMPILER", str(compiler))
 
     assert build.rocm_root_candidates()[0] == rocm_path
+
+
+def test_all_llamacpp_patches_apply_cleanly():
+    if not (build.PROJECT / ".git").exists():
+        pytest.skip("llama.cpp submodule is not checked out")
+    patches = build.llamacpp_patches()
+    assert patches, "expected at least one llama.cpp patch"
+    for patch in patches:
+        result = subprocess.run(
+            ["git", "apply", "--check", str(patch)],
+            cwd=build.PROJECT,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, (
+            f"{patch.name} failed git apply --check:\n{result.stderr}"
+        )
+
+
+def test_hip_host_bf16_cast_patch(tmp_path):
+    """Verify 0004-hip-host-bf16-cast.patch bypasses HIP host bf16 intrinsics."""
+    compiler = shutil.which("clang++") or shutil.which("g++")
+    if not compiler:
+        pytest.skip("requires a C++ compiler")
+    src_convert = build.PROJECT / "ggml/src/ggml-cuda/convert.cuh"
+    if not src_convert.is_file():
+        pytest.skip("llama.cpp submodule is not checked out")
+
+    # Apply the patch to an isolated copy of convert.cuh.
+    repo = tmp_path / "llama"
+    dst_convert = repo / "ggml/src/ggml-cuda/convert.cuh"
+    dst_convert.parent.mkdir(parents=True)
+    shutil.copy2(src_convert, dst_convert)
+    run_git(repo, "init")
+    run_git(
+        repo,
+        "apply",
+        str(ROOT / "patches/llama.cpp/0004-hip-host-bf16-cast.patch"),
+    )
+
+    # Provide minimal CUDA/HIP stubs alongside the real ggml.h / ggml-impl.h.
+    # Leave __float2bfloat16 / __bfloat162float undefined so linking fails if
+    # the HIP host path ever invokes them (and thus risks emitting __truncsfbf2).
+    stub_dir = tmp_path / "stubs"
+    stub_dir.mkdir()
+    (stub_dir / "common-float.cuh").write_text(
+        """
+#pragma once
+#include "ggml.h"
+#include "ggml-impl.h"
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
+
+#define __host__
+#define __device__
+
+struct half { uint16_t x; half() = default; half(float) : x(0) {} operator float() const { return 0.0f; } };
+struct float2 { float x, y; };
+struct half2 { half x, y; };
+struct __attribute__((aligned(2))) nv_bfloat16 { uint16_t x; nv_bfloat16() = default; };
+struct nv_bfloat162 { nv_bfloat16 x, y; };
+typedef void * cudaStream_t;
+
+inline float2 make_float2(float x, float y) { return {x, y}; }
+inline uint8_t ggml_cuda_fp32_to_f8_e4m3(float) { return 0; }
+inline float ggml_cuda_f8_e4m3_to_fp32(uint8_t) { return 0.0f; }
+inline half2 __float22half2_rn(float2) { return {}; }
+inline nv_bfloat16 __low2bfloat16(nv_bfloat162 v) { return v.x; }
+inline nv_bfloat16 __high2bfloat16(nv_bfloat162 v) { return v.y; }
+inline nv_bfloat162 __float22bfloat162_rn(float2) { return {}; }
+
+// Intentionally undefined: linking must succeed without referencing these.
+nv_bfloat16 __float2bfloat16(float);
+float __bfloat162float(nv_bfloat16);
+"""
+    )
+
+    driver = tmp_path / "driver.cpp"
+    driver.write_text(
+        """
+#include "convert.cuh"
+#include <cmath>
+#include <cstdio>
+
+static uint16_t to_bits(nv_bfloat16 v) {
+    uint16_t b;
+    memcpy(&b, &v, sizeof(b));
+    return b;
+}
+
+int main() {
+    auto check = [](float input, uint16_t expected_bits) {
+        nv_bfloat16 bf = ggml_cuda_cast<nv_bfloat16>(input);
+        uint16_t got = to_bits(bf);
+        if (got != expected_bits) {
+            std::fprintf(stderr, "f32->bf16(%g): got 0x%04x, expected 0x%04x\\n",
+                         input, got, expected_bits);
+            return false;
+        }
+        float back = ggml_cuda_cast<float>(bf);
+        ggml_bf16_t ref{expected_bits};
+        float expected_back = ggml_compute_bf16_to_fp32(ref);
+        if (std::isnan(expected_back)) {
+            if (!std::isnan(back)) return false;
+        } else if (back != expected_back || std::signbit(back) != std::signbit(expected_back)) {
+            std::fprintf(stderr, "bf16->f32(0x%04x): got %g, expected %g\\n",
+                         expected_bits, back, expected_back);
+            return false;
+        }
+        return true;
+    };
+
+    if (!check(0.0f, 0x0000)) return 1;
+    if (!check(-0.0f, 0x8000)) return 2;
+    if (!check(1.0f, 0x3f80)) return 3;
+    if (!check(-1.5f, 0xbfc0)) return 4;
+    if (!check(INFINITY, 0x7f80)) return 5;
+    if (!check(-INFINITY, 0xff80)) return 6;
+    nv_bfloat16 nan_bf = ggml_cuda_cast<nv_bfloat16>(NAN);
+    if (!std::isnan(ggml_cuda_cast<float>(nan_bf))) return 7;
+    return 0;
+}
+"""
+    )
+
+    exe = tmp_path / ("driver.exe" if build.platform.system() == "Windows" else "driver")
+    compile_res = subprocess.run(
+        [
+            compiler,
+            "-std=c++17",
+            "-O2",
+            "-DGGML_USE_HIP",
+            "-I",
+            str(stub_dir),
+            "-I",
+            str(dst_convert.parent),
+            "-I",
+            str(build.PROJECT / "ggml/include"),
+            "-I",
+            str(build.PROJECT / "ggml/src"),
+            str(driver),
+            "-o",
+            str(exe),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert compile_res.returncode == 0, compile_res.stdout + compile_res.stderr
+
+    run_res = subprocess.run([str(exe)], capture_output=True, text=True)
+    assert run_res.returncode == 0, run_res.stdout + run_res.stderr
+
+
+def test_copy_libs_stages_shaderc_combined_and_skips_intermediates(
+    tmp_path, monkeypatch
+):
+    copy_spec = importlib.util.spec_from_file_location(
+        "xllamacpp_scripts_copy_libs", ROOT / "scripts" / "copy_libs.py"
+    )
+    copy_libs = importlib.util.module_from_spec(copy_spec)
+    copy_spec.loader.exec_module(copy_libs)
+
+    build_dir = tmp_path / "thirdparty" / "llama.cpp" / "build"
+    combined = build_dir / "vk-shaderc" / "lib" / "Release" / "shaderc_combined.lib"
+    intermediate = build_dir / "vk-shaderc" / "sc" / "libshaderc" / "shaderc.lib"
+    vk_lib = build_dir / "ggml" / "src" / "ggml-vulkan" / "Release" / "ggml-vulkan.lib"
+    for path in (combined, intermediate, vk_lib):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"stub")
+
+    monkeypatch.setattr(copy_libs, "ROOT", str(tmp_path))
+    copy_libs.copy_library_files()
+
+    staged = tmp_path / "src" / "llama.cpp" / "lib"
+    assert (staged / "ggml-vulkan.lib").exists()
+    assert (staged / "shaderc_combined.lib").exists()
+    assert not (staged / "shaderc.lib").exists()
+
+
+@pytest.mark.parametrize("target_platform", ["Windows", "Linux", "Darwin"])
+def test_setup_links_shaderc_combined_for_vulkan(monkeypatch, target_platform):
+    import setuptools
+
+    captured = {}
+
+    def fake_setup(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(setuptools, "setup", fake_setup)
+    monkeypatch.setattr("platform.system", lambda: target_platform)
+    monkeypatch.setattr("platform.processor", lambda: "x86_64")
+    monkeypatch.setenv("XLLAMACPP_BUILD_VULKAN", "1")
+    monkeypatch.delenv("XLLAMACPP_BUILD_CUDA", raising=False)
+    monkeypatch.delenv("XLLAMACPP_BUILD_HIP", raising=False)
+    monkeypatch.setenv("VULKAN_SDK", "C:\\VulkanSDK\\1.4.313.2")
+
+    setup_spec = importlib.util.spec_from_file_location(
+        "xllamacpp_setup_vulkan_test", ROOT / "setup.py"
+    )
+    setup_mod = importlib.util.module_from_spec(setup_spec)
+    setup_spec.loader.exec_module(setup_mod)
+
+    ext = captured["ext_modules"][0]
+    if target_platform == "Windows":
+        assert "ggml-vulkan" in ext.libraries
+        assert "shaderc_combined" in ext.libraries
+        assert ext.libraries.index("ggml-vulkan") < ext.libraries.index(
+            "shaderc_combined"
+        )
+        assert ext.library_dirs[0] == setup_mod.LLAMACPP_LIBS_DIR
+    else:
+        names = [Path(obj).name for obj in ext.extra_objects]
+        assert "libggml-vulkan.a" in names
+        assert "libshaderc_combined.a" in names
+        assert names.index("libggml-vulkan.a") < names.index("libshaderc_combined.a")

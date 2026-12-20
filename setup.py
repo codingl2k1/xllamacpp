@@ -117,7 +117,8 @@ if PLATFORM == "Windows":
         LIBRARIES.extend(["ggml-cuda", "cudart", "cublas", "cublasLt", "cuda"])
     if BUILD_VULKAN:
         LIBRARY_DIRS.extend([os.getenv("VULKAN_SDK", "") + "\\Lib"])
-        LIBRARIES.extend(["ggml-vulkan", "vulkan-1"])
+        # ggml-vulkan compiles shaders at runtime via its bundled shaderc_combined.
+        LIBRARIES.extend(["ggml-vulkan", "shaderc_combined", "vulkan-1"])
 else:
     LIBRARIES.extend(["pthread"])
     # Order matters for static linking: dependents before dependencies, and
@@ -179,6 +180,8 @@ else:
         EXTRA_OBJECTS.extend(
             [
                 f"{LLAMACPP_LIBS_DIR}/libggml-vulkan.a",
+                # ggml-vulkan compiles shaders at runtime via its bundled shaderc_combined.
+                f"{LLAMACPP_LIBS_DIR}/libshaderc_combined.a",
             ]
         )
         LIBRARIES.extend(["vulkan"])
