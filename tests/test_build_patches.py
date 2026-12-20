@@ -347,11 +347,68 @@ def test_all_llamacpp_patches_apply_cleanly():
         )
 
 
+def find_cxx_compiler(tmp_path: Path):
+    """Return a working C++17 compiler, preferring CXX / c++ / g++ over clang++."""
+    # On Windows GitHub runners, LLVM's preinstalled clang++ can lag behind
+    # the installed MSVC STL headers (failing with STL1000), while c++ / g++
+    # uses MinGW's libstdc++ (matching test_server_startup.py).
+    candidates = []
+    if env_cxx := os.environ.get("CXX"):
+        candidates.append(env_cxx)
+    candidates.extend(("c++", "g++", "clang++"))
+
+    probe_src = tmp_path / "probe.cpp"
+    probe_src.write_text("#include <array>\nint main() { return 0; }\n")
+    probe_exe = tmp_path / (
+        "probe.exe" if build.platform.system() == "Windows" else "probe"
+    )
+
+    seen = set()
+    for name in candidates:
+        compiler = shutil.which(name)
+        if not compiler:
+            continue
+        key = os.path.normcase(os.path.realpath(compiler))
+        if key in seen:
+            continue
+        seen.add(key)
+        res = subprocess.run(
+            [compiler, "-std=c++17", str(probe_src), "-o", str(probe_exe)],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            return compiler
+    return None
+
+
+def test_find_cxx_compiler_skips_broken_candidate(tmp_path, monkeypatch):
+    monkeypatch.delenv("CXX", raising=False)
+    resolved = {
+        "c++": None,
+        "g++": str(tmp_path / "fake-g++"),
+        "clang++": str(tmp_path / "fake-clang++"),
+    }
+    monkeypatch.setattr(shutil, "which", lambda name: resolved.get(name))
+
+    tried = []
+
+    def fake_run(cmd, **kwargs):
+        tried.append(cmd[0])
+        rc = 1 if cmd[0] == resolved["g++"] else 0
+        return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert find_cxx_compiler(tmp_path) == resolved["clang++"]
+    assert tried == [resolved["g++"], resolved["clang++"]]
+
+
 def test_hip_host_bf16_cast_patch(tmp_path):
     """Verify 0004-hip-host-bf16-cast.patch bypasses HIP host bf16 intrinsics."""
-    compiler = shutil.which("clang++") or shutil.which("g++")
+    compiler = find_cxx_compiler(tmp_path)
     if not compiler:
-        pytest.skip("requires a C++ compiler")
+        pytest.skip("requires a working C++17 compiler")
     src_convert = build.PROJECT / "ggml/src/ggml-cuda/convert.cuh"
     if not src_convert.is_file():
         pytest.skip("llama.cpp submodule is not checked out")
@@ -388,7 +445,7 @@ def test_hip_host_bf16_cast_patch(tmp_path):
 struct half { uint16_t x; half() = default; half(float) : x(0) {} operator float() const { return 0.0f; } };
 struct float2 { float x, y; };
 struct half2 { half x, y; };
-struct __attribute__((aligned(2))) nv_bfloat16 { uint16_t x; nv_bfloat16() = default; };
+struct alignas(2) nv_bfloat16 { uint16_t x; nv_bfloat16() = default; };
 struct nv_bfloat162 { nv_bfloat16 x, y; };
 typedef void * cudaStream_t;
 
