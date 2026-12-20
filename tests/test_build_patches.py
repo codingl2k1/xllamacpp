@@ -7,8 +7,10 @@ against a throwaway git repository instead of the real submodule.
 """
 
 import importlib.util
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -515,6 +517,8 @@ def test_setup_links_shaderc_combined_for_vulkan(monkeypatch, target_platform):
     def fake_setup(**kwargs):
         captured.update(kwargs)
 
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(setuptools, "setup", fake_setup)
     monkeypatch.setattr("platform.system", lambda: target_platform)
     monkeypatch.setattr("platform.processor", lambda: "x86_64")
@@ -527,7 +531,20 @@ def test_setup_links_shaderc_combined_for_vulkan(monkeypatch, target_platform):
         "xllamacpp_setup_vulkan_test", ROOT / "setup.py"
     )
     setup_mod = importlib.util.module_from_spec(setup_spec)
-    setup_spec.loader.exec_module(setup_mod)
+    # Executing setup.py for Darwin mutates os.environ (LDFLAGS,
+    # MACOSX_DEPLOYMENT_TARGET), which monkeypatch does not track unless
+    # modified through it; snapshot and restore so later tests (e.g. CMake
+    # builds on Linux) do not inherit macOS linker flags.
+    env_before = os.environ.copy()
+    try:
+        setup_spec.loader.exec_module(setup_mod)
+    finally:
+        for key in list(os.environ):
+            if key not in env_before:
+                os.environ.pop(key, None)
+        for key, value in env_before.items():
+            if os.environ.get(key) != value:
+                os.environ[key] = value
 
     ext = captured["ext_modules"][0]
     if target_platform == "Windows":
