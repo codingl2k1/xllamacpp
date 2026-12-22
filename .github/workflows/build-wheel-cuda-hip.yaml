@@ -324,7 +324,7 @@ jobs:
            # Install w64devkit for x64 (MinGW toolchain, not available for ARM64)
            if [ "$RUNNER_ARCH" = "X64" ]; then
              curl -L https://github.com/skeeto/w64devkit/releases/download/v1.22.0/w64devkit-1.22.0.zip --output w64devkit.zip
-             unzip -q w64devkit.zip -d .
+             python -m zipfile -e w64devkit.zip .
              echo "$(pwd)/w64devkit/bin" >> $GITHUB_PATH
            fi
 
@@ -852,7 +852,7 @@ jobs:
       - name: Download and install win64devkit
         run: |
           curl -L https://github.com/skeeto/w64devkit/releases/download/v1.22.0/w64devkit-1.22.0.zip --output w64devkit.zip
-          unzip -q w64devkit.zip -d .
+          python -m zipfile -e w64devkit.zip .
 
       - name: Add w64devkit to PATH
         run: |
