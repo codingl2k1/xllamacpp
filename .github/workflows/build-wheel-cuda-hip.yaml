@@ -25,6 +25,7 @@ jobs:
     name: Build Wheel HIP Linux ${{ matrix.pyver }} ${{matrix.hip}}
     runs-on: ubuntu-22.04
     strategy:
+      fail-fast: false
       matrix:
         # Python 3.10 produces the abi3 wheel; 3.14t produces the dedicated
         # free-threaded wheel.
@@ -76,11 +77,72 @@ jobs:
           submodules: "recursive"
 
       - name: Start ROCm container
+        env:
+          ROCM_IMAGE: rocm/dev-ubuntu-22.04:${{ matrix.hip }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
+          set -euo pipefail
+
+          # Pull the public ROCm image explicitly with retries before starting
+          # the container. GitHub-hosted runners preconfigure a shared Docker
+          # Hub login (githubactions) that Docker Hub occasionally rejects with
+          # "unauthorized: authentication required" or 429s; falling back to an
+          # isolated empty DOCKER_CONFIG bypasses stale/rejected runner creds
+          # and performs an anonymous pull.
+          ANON_DOCKER_CONFIG="$(mktemp -d)"
+          AUTH_DOCKER_CONFIG=""
+          cleanup_docker_configs() {
+            rm -rf "$ANON_DOCKER_CONFIG" ${AUTH_DOCKER_CONFIG:+"$AUTH_DOCKER_CONFIG"}
+          }
+          trap cleanup_docker_configs EXIT
+          printf '{}\n' > "$ANON_DOCKER_CONFIG/config.json"
+
+          if [ -n "${DOCKERHUB_USERNAME:-}" ] && [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            AUTH_DOCKER_CONFIG="$(mktemp -d)"
+            if ! printf '%s' "$DOCKERHUB_TOKEN" | DOCKER_CONFIG="$AUTH_DOCKER_CONFIG" docker login --username "$DOCKERHUB_USERNAME" --password-stdin; then
+              echo "::warning::Docker Hub login failed; falling back to default/anonymous pull."
+              rm -rf "$AUTH_DOCKER_CONFIG"
+              AUTH_DOCKER_CONFIG=""
+            fi
+          fi
+
+          pulled=0
+          for attempt in 1 2 3 4 5; do
+            echo "Pulling $ROCM_IMAGE (attempt $attempt/5)..."
+            if [ -n "$AUTH_DOCKER_CONFIG" ]; then
+              if DOCKER_CONFIG="$AUTH_DOCKER_CONFIG" docker pull "$ROCM_IMAGE"; then
+                pulled=1
+                break
+              fi
+            elif docker pull "$ROCM_IMAGE"; then
+              pulled=1
+              break
+            fi
+
+            echo "::warning::Authenticated/default docker pull failed on attempt $attempt; retrying anonymously without preconfigured runner credentials..."
+            if DOCKER_CONFIG="$ANON_DOCKER_CONFIG" docker pull "$ROCM_IMAGE"; then
+              pulled=1
+              break
+            fi
+
+            if [ "$attempt" -lt 5 ]; then
+              delay=$((attempt * 10))
+              echo "Retrying docker pull in ${delay}s..."
+              sleep "$delay"
+            fi
+          done
+
+          if [ "$pulled" -ne 1 ]; then
+            echo "::error::Failed to pull $ROCM_IMAGE after 5 attempts."
+            exit 1
+          fi
+
           # Keep the ROCm SDK and Python in the same container filesystem.
           # Mounting setup-python's host toolcache into the image made files
           # below the versioned ROCm prefix disappear across docker exec calls.
           docker run -d \
+            --pull=never \
             --name rocm-container \
             -v ${{ github.workspace }}:/workspace \
             -e ROCM_PATH=$ROCM_PATH \
@@ -88,7 +150,7 @@ jobs:
             -e CMAKE_HIP_COMPILER=$CMAKE_HIP_COMPILER \
             -e PATH=/opt/xllamacpp-python/bin:/root/.cargo/bin:$ROCM_PATH/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             -w /workspace \
-            rocm/dev-ubuntu-22.04:${{ matrix.hip }} \
+            "$ROCM_IMAGE" \
             sleep infinity
 
       - name: System Dependencies
